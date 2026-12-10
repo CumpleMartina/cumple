@@ -114,6 +114,14 @@
     <!-- Lentes / zoom (0.6 · 1 · 2 · 3): se arman según lo que permita cada celular -->
     <div id="lentes" class="lentes" role="radiogroup" aria-label="Zoom" hidden></div>
 
+    <!-- Solo la primera vez: la app mide los lentes del celular para armar los botones -->
+    <div id="midiendo-lentes" class="midiendo-lentes" hidden>
+      <div class="midiendo-tarjeta" role="status">
+        <span class="midiendo-icono" aria-hidden="true">🔍</span>
+        <p><b>Reconociendo los lentes de tu celular…</b><br>Mantenlo quieto un segundo, apuntando a algo con detalles.</p>
+      </div>
+    </div>
+
     <!-- Selector de filtro (se arma desde FILTROS en app.js) -->
     <div id="menu-filtros" class="menu-filtros" role="menu" aria-label="Filtros" hidden>
       <p class="menu-filtros-titulo">Elige el filtro</p>

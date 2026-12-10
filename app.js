@@ -107,8 +107,10 @@ const el = {
   disparo: $('btn-disparo'),
   girar: $('btn-girar'),
   lentes: $('lentes'),
+  midiendoLentes: $('midiendo-lentes'),
   btnFlash: $('btn-flash'),
   btnFlashTexto: $('btn-flash-texto'),
+  luzPantalla: $('luz-pantalla'),
   btnFiltro: $('btn-filtro'),
   btnFiltroNombre: $('btn-filtro-nombre'),
   menuFiltros: $('menu-filtros'),
@@ -140,6 +142,9 @@ const estado = {
   principalId: null,       // deviceId de la cámara trasera "normal" (1×)
   zoomCaps: null,          // { min, max } de zoom de la cámara trasera normal, si el celular lo permite
   lente: '1',              // etiqueta del lente/zoom elegido
+  midiendo: false,         // true mientras se reconocen los lentes (solo la primera vez)
+  medidoEnSesion: false,   // ya se intentó reconocer los lentes en esta visita
+  principalCorregido: false, // ya se cambió del lente que abrió el navegador a la principal
   flash: 'auto',           // 'auto' | 'si' | 'no'
   torch: false,            // la cámara abierta tiene linterna controlable
   stream: null,
@@ -557,12 +562,17 @@ async function iniciarCamara() {
   const token = estado.tokenCamara;
 
   try {
+    // Cámara trasera sin lente elegido: abrimos la principal (1×) que ya conocemos de antes.
+    // Sin esto, algunos celulares (Samsung) abren el gran angular como si fuera la normal.
+    const principalGuardada = estado.modoCamara === 'environment' ? leerLS('camara:principal') : null;
+    const idPedido = estado.lenteId || principalGuardada || null;
     let stream;
     try {
-      stream = await abrirStream(estado.lenteId);
+      stream = await abrirStream(idPedido);
     } catch (err) {
-      // Si el lente elegido no abre (0.6, tele…), volvemos a la cámara normal.
-      if (!estado.lenteId || (err && err.name === 'NotAllowedError')) throw err;
+      // Si el lente elegido (o la principal guardada) no abre, volvemos a la cámara por defecto.
+      if (!idPedido || (err && err.name === 'NotAllowedError')) throw err;
+      if (!estado.lenteId) guardarLS('camara:principal', '');
       estado.lenteId = null;
       estado.lente = '1';
       stream = await abrirStream(null);
@@ -704,6 +714,7 @@ function cerrarMenuFiltros() {
 function detenerCamara() {
   estado.tokenCamara++;
   estado.camaraLista = false;
+  el.luzPantalla.classList.remove('encendida');
   if (estado.stream) {
     estado.stream.getTracks().forEach((t) => t.stop());
     estado.stream = null;
@@ -713,6 +724,7 @@ function detenerCamara() {
 }
 
 function girarCamara() {
+  if (estado.midiendo) return;
   estado.modoCamara = estado.modoCamara === 'environment' ? 'user' : 'environment';
   estado.lenteId = null;     // al volver a la trasera parte en 1×
   estado.lente = '1';
@@ -741,12 +753,17 @@ async function abrirStream(deviceId) {
 
 /* ============================== LENTES Y ZOOM ============================== */
 /*
- * Lo que se puede usar depende del celular y del navegador:
- *  - iPhone (Safari): el gran angular (0.5) y el tele aparecen como cámaras aparte, con nombre.
- *  - Android (Chrome): la cámara principal permite zoom (2×, 3×…). El 0.6 aparece solo si
- *    Chrome deja alejar el zoom bajo 1×. Las otras cámaras traseras de Android no dicen qué
- *    lente son (pueden ser tele, macro o gran angular), así que no las ofrecemos.
- * Mostramos únicamente las opciones que el celular de verdad ofrece.
+ * Cada celular tiene lentes distintos y el navegador casi nunca dice cuál es cuál:
+ *  - iPhone (Safari): las cámaras tienen nombre («Cámara trasera», «… ultra gran angular»,
+ *    «… teleobjetivo»).
+ *  - Android (Chrome): se llaman «camera2 0», «camera2 2»… Por convención de Android la 0 es
+ *    la principal (1×); las otras pueden ser gran angular, tele, macro…
+ * 1) La app abre siempre la principal como 1× (algunos Samsung abren el gran angular si no).
+ * 2) La primera vez, mide cuánto "ve" cada lente extra: saca un cuadro con la principal y otro
+ *    con ese lente y busca con qué zoom calzan (0.6 = ve más que la principal; 3 = ve menos).
+ *    El resultado queda guardado en el celular, así que se mide una sola vez.
+ * 3) Arma los botones con esos números (p. ej. 0.6 · 1× · 2 · 3), como la cámara del celular.
+ *    El 2 (y el 3, si no hay tele) es zoom de la principal, si el navegador lo permite.
  */
 
 const ES_IOS = /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
@@ -780,60 +797,398 @@ async function obtenerCapacidades(pista, token) {
 
 async function prepararLentesYFlash(pista, token) {
   const ajustes = (pista && pista.getSettings) ? pista.getSettings() : {};
-  // Mientras llegan las capacidades: botón de flash escondido y, en selfie, sin lentes.
+  const trasera = estado.modoCamara === 'environment';
+  // Selfie: el flash es la pantalla (siempre disponible) y no hay lentes.
+  // Trasera: el botón de flash espera a saber si hay linterna.
   estado.torch = false;
-  el.btnFlash.hidden = true;
-  if (estado.modoCamara !== 'environment') pintarLentes([]);
+  if (trasera) el.btnFlash.hidden = true; else pintarFlash();
+  if (!trasera) pintarLentes([]);
+
+  let traseras = [];
+  let principal = null;
+  if (trasera) {
+    try { traseras = await listarTraseras(); } catch (e) { /* sin lista: solo zoom */ }
+    if (token !== estado.tokenCamara) return;
+    principal = elegirPrincipal(traseras);
+
+    if (principal && !estado.lenteId) {
+      guardarLS('camara:principal', principal.deviceId);
+      // El navegador abrió otro lente (p. ej. el gran angular) como si fuera el normal: corregimos.
+      if (ajustes.deviceId && ajustes.deviceId !== principal.deviceId && !estado.principalCorregido) {
+        estado.principalCorregido = true;
+        iniciarCamara();
+        return;
+      }
+    }
+    if (!estado.lenteId) estado.principalId = principal ? principal.deviceId : (ajustes.deviceId || null);
+
+    // Primera vez: medir los lentes extra (queda guardado en el celular).
+    if (OFRECER_ZOOM && !estado.lenteId && estado.lente === '1' && !estado.medidoEnSesion && principal) {
+      const porMedir = lentesPorMedir(traseras, principal, leerLentesMedidos());
+      if (porMedir.length) {
+        estado.medidoEnSesion = true;
+        const sigue = await medirLentes(porMedir, token);
+        if (sigue) iniciarCamara();      // volvemos a la principal, ya con los botones correctos
+        return;
+      }
+    }
+  }
 
   const caps = await obtenerCapacidades(pista, token);
   if (token !== estado.tokenCamara) return;
 
-  // Flash: solo la linterna de la cámara trasera.
-  estado.torch = estado.modoCamara === 'environment' && !!caps.torch;
+  // Flash: linterna en la trasera (si este lente la tiene) o pantalla blanca en la selfie.
+  estado.torch = trasera && !!caps.torch;
   pintarFlash();
 
-  if (!OFRECER_ZOOM || estado.modoCamara !== 'environment') { pintarLentes([]); return; }
+  if (!OFRECER_ZOOM || !trasera) { pintarLentes([]); return; }
 
-  // La cámara "normal" es la que abre por defecto (o la que ya conocíamos).
-  if (!estado.lenteId && ajustes.deviceId) {
-    estado.principalId = ajustes.deviceId;
+  if (!estado.lenteId) {
     estado.zoomCaps = (caps.zoom && caps.zoom.max > caps.zoom.min) ? { min: caps.zoom.min, max: caps.zoom.max } : null;
   }
-
-  let ultraId = null;
-  let teleId = null;
-  try {
-    const camaras = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput' && d.label);
-    const traseras = camaras.filter((d) => /back|rear|trasera|posterior|environment/i.test(d.label) &&
-      !/dual|triple|doble/i.test(d.label));
-    const ultra = traseras.find((d) => /ultra/i.test(d.label));
-    const tele = traseras.find((d) => /tele/i.test(d.label));
-    if (ultra) ultraId = ultra.deviceId;
-    if (tele) teleId = tele.deviceId;
-  } catch (e) { /* sin lista de cámaras: solo zoom */ }
-  if (token !== estado.tokenCamara) return;
-
-  const opciones = [];
-  const z = estado.zoomCaps;
-  const principal = estado.principalId;
-  if (ultraId && principal) {
-    opciones.push({ etiqueta: ES_IOS ? '0.5' : '0.6', deviceId: ultraId, zoom: null });
-  } else if (z && z.min < 0.95) {
-    opciones.push({ etiqueta: String(Math.round(z.min * 10) / 10), deviceId: principal, zoom: z.min });
-  }
-  opciones.push({ etiqueta: '1', deviceId: principal, zoom: z ? 1 : null });
-  if (z) {
-    if (z.max >= 2) opciones.push({ etiqueta: '2', deviceId: principal, zoom: 2 });
-    if (z.max >= 3) opciones.push({ etiqueta: '3', deviceId: principal, zoom: 3 });
-  }
-  if (teleId && principal && !(z && z.max >= 2)) {
-    opciones.push({ etiqueta: 'Tele', deviceId: teleId, zoom: null });
-  }
-  pintarLentes(opciones);
+  pintarLentes(armarOpcionesLente(traseras, estado.principalId, estado.zoomCaps, leerLentesMedidos()));
 
   // Si estaba elegido 2× o 3× (y se reabrió la cámara), lo volvemos a aplicar.
   const elegida = opcionesLente.find((o) => o.etiqueta === estado.lente);
   if (elegida && elegida.zoom != null && elegida.zoom !== 1) await aplicarZoom(elegida.zoom);
+}
+
+/* ---- Qué cámara es cuál ---- */
+
+async function listarTraseras() {
+  const camaras = (await navigator.mediaDevices.enumerateDevices())
+    .filter((d) => d.kind === 'videoinput' && d.label);
+  // Las cámaras "virtuales" del iPhone (doble/triple) cambian solas de lente: no las usamos.
+  return camaras.filter((d) => /back|rear|trasera|posterior|environment/i.test(d.label) &&
+    !/dual|triple|doble/i.test(d.label));
+}
+
+function numeroCamara(label) {
+  const m = /camera2?\s*(\d+)/i.exec(label || '');
+  return m ? parseInt(m[1], 10) : null;
+}
+
+/** La cámara trasera principal (1×): en Android la de número más bajo; en iPhone la que no es ultra/tele. */
+function elegirPrincipal(traseras) {
+  if (!traseras.length) return null;
+  const normales = traseras.filter((d) => !/ultra|tele|macro|depth|profundidad/i.test(d.label));
+  const lista = normales.length ? normales : traseras;
+  const numeradas = lista.filter((d) => numeroCamara(d.label) != null);
+  if (numeradas.length) {
+    return numeradas.slice().sort((a, b) => numeroCamara(a.label) - numeroCamara(b.label))[0];
+  }
+  return lista[0];
+}
+
+function esUltraPorNombre(d) { return /ultra/i.test(d.label); }
+function esTelePorNombre(d) { return /tele/i.test(d.label); }
+
+function leerLentesMedidos() {
+  try { return JSON.parse(leerLS('camara:lentes') || '{}') || {}; } catch (e) { return {}; }
+}
+
+function guardarLentesMedidos(medidos) {
+  guardarLS('camara:lentes', JSON.stringify(medidos));
+}
+
+/** Lentes extra que todavía no sabemos cuánto ven (máximo 2 intentos por lente). */
+function lentesPorMedir(traseras, principal, medidos) {
+  return traseras.filter((d) => {
+    if (d.deviceId === principal.deviceId) return false;
+    if (ES_IOS && esUltraPorNombre(d)) return false;          // el iPhone ya dice que es el 0.5
+    const m = medidos[d.deviceId];
+    return !m || (m.r == null && (m.intentos || 0) < 2);
+  });
+}
+
+/** "Cuánto zoom es" cada lente extra respecto de la principal (null = no se sabe / no sirve). */
+function zoomDeLente(d, medidos) {
+  if (ES_IOS && esUltraPorNombre(d)) return 0.5;
+  const m = medidos[d.deviceId];
+  return m && typeof m.r === 'number' ? m.r : null;
+}
+
+function etiquetaZoom(r) {
+  if (r < 1) return String(Math.max(0.3, Math.round(r * 10) / 10));   // 0.5, 0.6…
+  if (r < 4) return String(Math.round(r * 2) / 2);                    // 2, 2.5, 3…
+  return String(Math.round(r));                                       // 5, 10…
+}
+
+function armarOpcionesLente(traseras, principalId, z, medidos) {
+  if (!principalId) return [];
+  const extras = traseras.filter((d) => d.deviceId !== principalId)
+    .map((d) => ({ d, r: zoomDeLente(d, medidos) }));
+  const opciones = [];
+
+  // Gran angular: el lente que más ve (o el zoom bajo 1× de la principal, si el navegador lo deja).
+  const anchos = extras.filter((x) => x.r != null && x.r < 0.92).sort((a, b) => a.r - b.r);
+  if (anchos.length) {
+    opciones.push({ etiqueta: etiquetaZoom(anchos[0].r), valor: anchos[0].r, deviceId: anchos[0].d.deviceId, zoom: null });
+  } else if (z && z.min < 0.95) {
+    opciones.push({ etiqueta: etiquetaZoom(z.min), valor: z.min, deviceId: principalId, zoom: z.min });
+  }
+
+  opciones.push({ etiqueta: '1', valor: 1, deviceId: principalId, zoom: z ? 1 : null });
+
+  // Teleobjetivos medidos (uno por número).
+  const teles = [];
+  extras.filter((x) => x.r != null && x.r >= 1.6).sort((a, b) => a.r - b.r).forEach((x) => {
+    const etiqueta = etiquetaZoom(x.r);
+    if (!teles.some((t) => t.etiqueta === etiqueta)) teles.push({ etiqueta, valor: x.r, deviceId: x.d.deviceId, zoom: null });
+  });
+
+  // Zoom de la principal: 2 (si no hay un tele de ~2) y 3 (si no hay ningún tele).
+  if (z && z.max >= 2 && !teles.some((t) => Math.abs(t.valor - 2) < 0.3)) {
+    opciones.push({ etiqueta: '2', valor: 2, deviceId: principalId, zoom: 2 });
+  }
+  opciones.push(...teles);
+  if (!teles.length && z && z.max >= 3) {
+    opciones.push({ etiqueta: '3', valor: 3, deviceId: principalId, zoom: 3 });
+  }
+  // iPhone con tele que no se pudo medir y sin zoom: lo ofrecemos con su nombre.
+  const teleSinMedir = extras.find((x) => x.r == null && esTelePorNombre(x.d));
+  if (!teles.length && teleSinMedir && !(z && z.max >= 2)) {
+    opciones.push({ etiqueta: 'Tele', valor: 50, deviceId: teleSinMedir.d.deviceId, zoom: null });
+  }
+  return opciones.sort((a, b) => a.valor - b.valor);
+}
+
+/* ---- Medir los lentes (solo la primera vez) ---- */
+
+/**
+ * Saca un cuadro con la principal y otro con cada lente extra, y calcula cuánto zoom es
+ * cada uno. Mientras tanto muestra un aviso. Devuelve false si el usuario salió de la cámara.
+ */
+async function medirLentes(lentes, token) {
+  estado.midiendo = true;
+  el.midiendoLentes.hidden = false;
+  actualizarBotonDisparo();
+  const medidos = leerLentesMedidos();
+  try {
+    await esperar(600);                    // que la principal ajuste luz y enfoque
+    if (token !== estado.tokenCamara || !el.visor.videoWidth) return false;
+    const base = cuadroDeVideo(el.visor);
+
+    // Soltamos la principal: la mayoría de los celulares no abre dos cámaras a la vez.
+    estado.camaraLista = false;
+    if (estado.stream) { estado.stream.getTracks().forEach((t) => t.stop()); estado.stream = null; }
+    el.visor.srcObject = null;
+
+    for (const d of lentes) {
+      if (token !== estado.tokenCamara) break;
+      let r = null;
+      try {
+        const cuadro = await cuadroDeCamara(d.deviceId, token);
+        if (cuadro) r = await estimarZoom(base, cuadro);
+      } catch (e) { r = null; }
+      if (token !== estado.tokenCamara) break;
+      const previo = medidos[d.deviceId] || {};
+      medidos[d.deviceId] = { r, intentos: (previo.intentos || 0) + 1 };
+    }
+    guardarLentesMedidos(medidos);
+  } finally {
+    estado.midiendo = false;
+    el.midiendoLentes.hidden = true;
+    actualizarBotonDisparo();
+  }
+  return token === estado.tokenCamara && estado.pantalla === 'camara';
+}
+
+function cuadroDeVideo(video) {
+  const w = video.videoWidth;
+  const h = video.videoHeight;
+  const k = Math.min(1, 1280 / Math.max(w, h));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(w * k));
+  c.height = Math.max(1, Math.round(h * k));
+  c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
+  return c;
+}
+
+/** Abre un lente un momento, espera que ajuste la luz, saca un cuadro y lo cierra. */
+async function cuadroDeCamara(deviceId, token) {
+  const video = document.createElement('video');
+  video.muted = true;
+  video.setAttribute('playsinline', '');
+  video.setAttribute('aria-hidden', 'true');
+  video.style.cssText = 'position:absolute;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
+  el.camara.appendChild(video);
+  let stream = null;
+  try {
+    const pedido = navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 960 } },
+    });
+    stream = await Promise.race([pedido, esperar(6000).then(() => null)]);
+    if (!stream) {   // tardó demasiado: si llega después, la cerramos
+      pedido.then((s) => s.getTracks().forEach((t) => t.stop())).catch(() => {});
+      return null;
+    }
+    if (token !== estado.tokenCamara) return null;
+    video.srcObject = stream;
+    try { await video.play(); } catch (e) { /* muted: debería andar igual */ }
+    const inicio = Date.now();
+    while (!(video.videoWidth > 0 && video.readyState >= 2) && Date.now() - inicio < 4000) await esperar(50);
+    if (!video.videoWidth) return null;
+    await esperar(900);                    // exposición y enfoque de este lente
+    if (token !== estado.tokenCamara) return null;
+    return cuadroDeVideo(video);
+  } finally {
+    if (stream) stream.getTracks().forEach((t) => t.stop());
+    video.srcObject = null;
+    video.remove();
+  }
+}
+
+/*
+ * ¿Con qué zoom calza el cuadro de otro lente con el de la principal?
+ * Para cada zoom candidato (0.35× … 12×) se recorta el centro del cuadro que ve más,
+ * se achican ambos a 64 px y se comparan sus bordes (gradientes), permitiendo un pequeño
+ * corrimiento (los lentes están separados y la mano se mueve). Gana el zoom que más se parece.
+ * Devuelve el zoom (p. ej. 0.6 o 3) o null si no se pudo saber con seguridad.
+ */
+const LADO_COMPARACION = 64;
+const CORRIMIENTO_MAX = 5;
+
+async function estimarZoom(base, otro) {
+  // Mismo formato: si uno es más alargado (16:9 vs 4:3), recortamos el lado corto del otro.
+  const cajaA = { x: 0, y: 0, w: 1, h: 1 };
+  const cajaB = { x: 0, y: 0, w: 1, h: 1 };
+  const eA = Math.max(base.width, base.height) / Math.min(base.width, base.height);
+  const eB = Math.max(otro.width, otro.height) / Math.min(otro.width, otro.height);
+  if (Math.abs(eA / eB - 1) > 0.02) {
+    const [lienzo, caja, e1, e2] = eA < eB ? [base, cajaA, eA, eB] : [otro, cajaB, eB, eA];
+    const f = e1 / e2;
+    if (lienzo.width >= lienzo.height) { caja.h = f; caja.y = (1 - f) / 2; } else { caja.w = f; caja.x = (1 - f) / 2; }
+  }
+  const apaisado = base.width * cajaA.w >= base.height * cajaA.h;
+  const proporcion = Math.max(eA, eB);
+  const w = apaisado ? LADO_COMPARACION : Math.round(LADO_COMPARACION / proporcion);
+  const h = apaisado ? Math.round(LADO_COMPARACION / proporcion) : LADO_COMPARACION;
+
+  const pirA = piramide(base);
+  const pirB = piramide(otro);
+  const lienzo = document.createElement('canvas');
+  lienzo.width = w;
+  lienzo.height = h;
+
+  const muestra = (pir, caja, escala) => {
+    const cw = caja.w * escala;
+    const ch = caja.h * escala;
+    return gradientes(muestraGris(pir, caja.x + (caja.w - cw) / 2, caja.y + (caja.h - ch) / 2, cw, ch, w, h, lienzo), w, h);
+  };
+  const gA = muestra(pirA, cajaA, 1);
+  const gB = muestra(pirB, cajaB, 1);
+
+  // Si la imagen no tiene detalles (pared lisa, oscuridad), no se puede medir.
+  if (energia(gA) < 1.5 || energia(gB) < 1.5) return null;
+
+  const probar = (r) => {
+    // r < 1: el otro lente ve más → recortamos su centro. r > 1: ve menos → recortamos la principal.
+    const a = r > 1 ? muestra(pirA, cajaA, 1 / r) : gA;
+    const b = r < 1 ? muestra(pirB, cajaB, r) : gB;
+    return mejorCorrimiento(a, b, w, h);
+  };
+
+  const puntajes = [];
+  let mejor = { r: 1, p: -1 };
+  let n = 0;
+  for (let r = 0.35; r <= 12; r *= 1.04) {
+    const p = probar(r);
+    puntajes.push(p);
+    if (p > mejor.p) mejor = { r, p };
+    if (++n % 8 === 0) await esperar(0);   // que la pantalla no se congele
+  }
+  // Afinamos alrededor del mejor.
+  for (let k = -4; k <= 4; k++) {
+    const r = mejor.r * Math.pow(1.01, k);
+    const p = probar(r);
+    if (p > mejor.p) mejor = { r, p };
+  }
+
+  puntajes.sort((x, y) => x - y);
+  const mediana = puntajes[Math.floor(puntajes.length / 2)];
+  const seguro = mejor.p >= 0.35 && mejor.p >= mediana * 1.8 + 0.05;
+  if (!seguro) return null;
+  // Entre 0.92× y 1.6×: mismo encuadre que la principal (macro, profundidad…): no sirve como botón.
+  if (mejor.r >= 0.92 && mejor.r < 1.6) return 1;
+  return Math.round(mejor.r * 100) / 100;
+}
+
+/** Versiones achicadas a la mitad, para recortar sin "serruchos". */
+function piramide(canvas) {
+  const niveles = [canvas];
+  let c = canvas;
+  while (Math.max(c.width, c.height) / 2 >= LADO_COMPARACION) {
+    const n = document.createElement('canvas');
+    n.width = Math.max(1, Math.round(c.width / 2));
+    n.height = Math.max(1, Math.round(c.height / 2));
+    const ctx = n.getContext('2d');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(c, 0, 0, n.width, n.height);
+    niveles.push(n);
+    c = n;
+  }
+  return niveles;
+}
+
+/** Recorta (x, y, w, h en fracciones del cuadro) y lo devuelve en gris, de w×h píxeles. */
+function muestraGris(pir, fx, fy, fw, fh, w, h, lienzo) {
+  let nivel = pir[0];
+  for (const n of pir) { if (fw * n.width >= w) nivel = n; else break; }
+  const ctx = lienzo.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.clearRect(0, 0, w, h);
+  ctx.drawImage(nivel, fx * nivel.width, fy * nivel.height, fw * nivel.width, fh * nivel.height, 0, 0, w, h);
+  const d = ctx.getImageData(0, 0, w, h).data;
+  const g = new Float32Array(w * h);
+  for (let i = 0, j = 0; j < g.length; i += 4, j++) g[j] = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
+  return g;
+}
+
+function gradientes(g, w, h) {
+  const gx = new Float32Array(w * h);
+  const gy = new Float32Array(w * h);
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      gx[i] = g[i + 1] - g[i - 1];
+      gy[i] = g[i + w] - g[i - w];
+    }
+  }
+  return { gx, gy };
+}
+
+function energia(G) {
+  let s = 0;
+  for (let i = 0; i < G.gx.length; i++) s += G.gx[i] * G.gx[i] + G.gy[i] * G.gy[i];
+  return Math.sqrt(s / G.gx.length);
+}
+
+/** Parecido (correlación de bordes, -1 a 1) con el mejor corrimiento de ±5 px. */
+function mejorCorrimiento(A, B, w, h) {
+  const m = CORRIMIENTO_MAX + 1;
+  let mejor = -1;
+  for (let dy = -CORRIMIENTO_MAX; dy <= CORRIMIENTO_MAX; dy++) {
+    for (let dx = -CORRIMIENTO_MAX; dx <= CORRIMIENTO_MAX; dx++) {
+      let ab = 0, aa = 0, bb = 0;
+      for (let y = m; y < h - m; y++) {
+        let ia = y * w + m;
+        let ib = (y + dy) * w + m + dx;
+        for (let x = m; x < w - m; x++, ia++, ib++) {
+          const ax = A.gx[ia], ay = A.gy[ia], bx = B.gx[ib], by = B.gy[ib];
+          ab += ax * bx + ay * by;
+          aa += ax * ax + ay * ay;
+          bb += bx * bx + by * by;
+        }
+      }
+      const p = aa > 0 && bb > 0 ? ab / Math.sqrt(aa * bb) : 0;
+      if (p > mejor) mejor = p;
+    }
+  }
+  return mejor;
 }
 
 let opcionesLente = [];
@@ -859,7 +1214,7 @@ function pintarLentes(opciones) {
 }
 
 async function elegirLente(o) {
-  if (!estado.camaraLista || estado.bloqueado) return;
+  if (!estado.camaraLista || estado.bloqueado || estado.midiendo) return;
   cerrarMenuFiltros();
   const actual = estado.lenteId || estado.principalId;
   const mismoLente = !o.deviceId || o.deviceId === actual;
@@ -890,20 +1245,21 @@ async function aplicarZoom(z) {
 
 /* ============================== FLASH ============================== */
 /*
- * Solo con la cámara trasera: se prende la linterna un instante y se saca la foto con esa
- * luz (Chrome Android; en iPhone solo si Safari lo permite). Con la selfie no hay flash.
+ * Cámara trasera: se prende la linterna un instante y se saca la foto con esa luz
+ * (Chrome Android; en iPhone solo si Safari lo permite). Ojo: en muchos celulares solo la
+ * cámara principal (1×) tiene linterna; con el 0.6 o el tele puede no haber.
+ * Selfie: la pantalla se pone blanca un instante para iluminar la cara.
  * "Auto": mide qué tan oscura está la imagen y decide.
  */
 
 const TEXTO_FLASH = { auto: 'Auto', si: 'Sí', no: 'No' };
 
 function flashDisponible() {
-  return estado.modoCamara === 'environment' && estado.torch;
+  return estado.modoCamara === 'user' || estado.torch;
 }
 
 function pintarFlash() {
-  // En la selfie el botón no aparece.
-  if (!OFRECER_FLASH || estado.modoCamara !== 'environment') { el.btnFlash.hidden = true; return; }
+  if (!OFRECER_FLASH) { el.btnFlash.hidden = true; return; }
   el.btnFlash.hidden = false;
   const disponible = flashDisponible();
   el.btnFlash.dataset.modo = disponible ? estado.flash : 'no';
@@ -916,9 +1272,11 @@ function pintarFlash() {
 
 function cambiarFlash() {
   if (!flashDisponible()) {
-    toast(ES_IOS
-      ? 'Safari no deja usar el flash desde una página web en este iPhone.'
-      : 'Este celular no deja usar el flash desde la página (o con este lente).', 3800);
+    toast(estado.lenteId
+      ? 'Con este lente el celular no deja usar el flash. Vuelve a 1× para usarlo.'
+      : (ES_IOS
+        ? 'Safari no deja usar el flash de la cámara trasera. Con la selfie sí: la pantalla hace de flash.'
+        : 'Este celular no deja usar el flash desde la página. Con la selfie sí: la pantalla hace de flash.'), 4200);
     return;
   }
   estado.flash = estado.flash === 'auto' ? 'si' : (estado.flash === 'si' ? 'no' : 'auto');
@@ -928,11 +1286,11 @@ function cambiarFlash() {
     : (estado.flash === 'si' ? '⚡ Flash encendido' : 'Flash apagado'), 1800);
 }
 
-/** ¿Usamos flash en esta foto? Devuelve 'linterna' o null. */
+/** ¿Usamos flash en esta foto? Devuelve 'linterna', 'pantalla' o null. */
 function flashParaEstaFoto() {
   if (!OFRECER_FLASH || estado.flash === 'no' || !flashDisponible()) return null;
   if (estado.flash === 'auto' && luzDeLaImagen() >= UMBRAL_FLASH_AUTO) return null;
-  return 'linterna';
+  return estado.modoCamara === 'user' ? 'pantalla' : 'linterna';
 }
 
 /** Luminancia promedio (0-255) de la imagen de la cámara, medida en chico. */
@@ -951,7 +1309,12 @@ function luzDeLaImagen() {
   }
 }
 
-async function encenderFlash() {
+async function encenderFlash(tipo) {
+  if (tipo === 'pantalla') {
+    el.luzPantalla.classList.add('encendida');
+    await esperar(320);               // que la cámara frontal ajuste la exposición con la luz
+    return;
+  }
   const pista = estado.stream && estado.stream.getVideoTracks()[0];
   if (!pista) return;
   try {
@@ -960,7 +1323,11 @@ async function encenderFlash() {
   } catch (e) { /* si falla, la foto sale sin flash */ }
 }
 
-function apagarFlash() {
+function apagarFlash(tipo) {
+  if (tipo === 'pantalla') {
+    el.luzPantalla.classList.remove('encendida');
+    return;
+  }
   const pista = estado.stream && estado.stream.getVideoTracks()[0];
   if (!pista || pista.readyState !== 'live') return;
   pista.applyConstraints({ advanced: [{ torch: false }] }).catch(() => {});
@@ -1022,7 +1389,7 @@ function ocultarAvisoCamara() {
 }
 
 function actualizarBotonDisparo() {
-  el.disparo.disabled = !(estado.camaraLista && estado.restantes > 0 && !estado.bloqueado && estado.pantalla === 'camara');
+  el.disparo.disabled = !(estado.camaraLista && estado.restantes > 0 && !estado.bloqueado && !estado.midiendo && estado.pantalla === 'camara');
 }
 
 async function pedirWakeLock() {
@@ -1054,7 +1421,7 @@ function alCambiarVisibilidad() {
 /* ============================== DISPARO ============================== */
 
 async function disparar() {
-  if (estado.bloqueado || !estado.camaraLista || estado.restantes <= 0 || estado.pantalla !== 'camara') return;
+  if (estado.bloqueado || estado.midiendo || !estado.camaraLista || estado.restantes <= 0 || estado.pantalla !== 'camara') return;
   cerrarMenuFiltros();
 
   // Flash: se prende la luz, la cámara se ajusta un instante y recién ahí capturamos.
@@ -1063,9 +1430,9 @@ async function disparar() {
     estado.bloqueado = true;
     actualizarBotonDisparo();
     desbloquearAudio();
-    await encenderFlash();
+    await encenderFlash(flash);
     if (!estado.camaraLista || estado.pantalla !== 'camara') {
-      apagarFlash();
+      apagarFlash(flash);
       estado.bloqueado = false;
       actualizarBotonDisparo();
       return;
@@ -1077,13 +1444,13 @@ async function disparar() {
   try {
     lienzo = capturarFrame();
   } catch (e) {
-    if (flash) apagarFlash();
+    if (flash) apagarFlash(flash);
     estado.bloqueado = false;
     actualizarBotonDisparo();
     toast('No pudimos capturar la foto. Inténtalo de nuevo.');
     return;
   }
-  if (flash) apagarFlash();
+  if (flash) apagarFlash(flash);
 
   estado.bloqueado = true;
   actualizarBotonDisparo();

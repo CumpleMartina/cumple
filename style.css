@@ -521,6 +521,38 @@ body[data-filtro="normal"] .grano-marco { display: none; }
 }
 .lente:active { transform: scale(.92); }
 
+/* Aviso de la primera vez: "Reconociendo los lentes…" */
+.midiendo-lentes {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(10, 8, 6, .72);
+}
+.midiendo-lentes[hidden] { display: none; }
+.midiendo-tarjeta {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: 330px;
+  padding: 16px 18px;
+  color: var(--negro);
+  background: var(--crema);
+  border-radius: 16px;
+  box-shadow: 0 6px 0 var(--naranjo);
+}
+.midiendo-tarjeta p { margin: 0; font-size: 14px; line-height: 1.45; }
+.midiendo-icono {
+  font-size: 28px;
+  animation: midiendo-pulso 1.1s ease-in-out infinite;
+}
+@keyframes midiendo-pulso {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.18); opacity: .7; }
+}
+
 /* Flash de pantalla (selfies) */
 .luz-pantalla {
   position: absolute;
