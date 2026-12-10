@@ -107,7 +107,17 @@
       </div>
     </header>
 
+    <!-- Selector de filtro (se arma desde FILTROS en app.js) -->
+    <div id="menu-filtros" class="menu-filtros" role="menu" aria-label="Filtros" hidden>
+      <p class="menu-filtros-titulo">Elige el filtro</p>
+      <div id="opciones-filtro" class="opciones-filtro"></div>
+    </div>
+
     <footer class="barra-inf">
+      <button id="btn-filtro" class="btn-filtro" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-filtros" hidden>
+        <span class="btn-filtro-etiqueta">Filtro</span>
+        <span id="btn-filtro-nombre" class="btn-filtro-nombre">Desechable</span>
+      </button>
       <button id="miniatura" class="miniatura" type="button" hidden aria-label="Última foto"></button>
       <button id="btn-disparo" class="btn-disparo" type="button" aria-label="Sacar foto" disabled></button>
       <button id="btn-girar" class="btn-girar" type="button" aria-label="Cambiar entre cámara trasera y frontal">

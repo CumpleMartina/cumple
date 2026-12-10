@@ -41,6 +41,16 @@ const ESTILO_FECHA = '7seg';       // '7seg' = dígitos LCD monoespaciados · 'm
 const COLOR_FECHA = '#ff8a1f';
 const ESPEJAR_SELFIES = true;      // true = la selfie se guarda igual a como se ve en pantalla
 
+/* Filtros: cada invitado elige el suyo en la cámara (botón "Filtro", abajo a la izquierda)
+   y su celular lo recuerda. Para no ofrecer uno, bórralo de esta lista. */
+const FILTROS = {
+  desechable: { nombre: 'Desechable',  corto: 'Desechable', detalle: 'Grano, viñeta, fecha naranja y luz de rollo' },
+  a6:         { nombre: 'A6 · Analog', corto: 'A6',         detalle: 'Cálido y suave, negros lavados, sin grano' },
+  normal:     { nombre: 'Sin filtro',  corto: 'Sin filtro', detalle: 'La foto tal cual, como la cámara del celular' },
+};
+const FILTRO_INICIAL = 'desechable'; // con el que parte cada invitado
+const OFRECER_FILTROS = true;        // false = no aparece el botón y todos usan FILTRO_INICIAL
+
 /* Experiencia */
 const TIEMPO_AVANCE_MS = 900;      // "avance del rollo": espera mínima entre una foto y otra
 const SONIDO = true;               // obturador sintetizado con Web Audio
@@ -93,6 +103,10 @@ const el = {
   quedan: $('quedan'),
   disparo: $('btn-disparo'),
   girar: $('btn-girar'),
+  btnFiltro: $('btn-filtro'),
+  btnFiltroNombre: $('btn-filtro-nombre'),
+  menuFiltros: $('menu-filtros'),
+  opcionesFiltro: $('opciones-filtro'),
   miniatura: $('miniatura'),
   avisoCamara: $('aviso-camara'),
   avisoCamaraTexto: $('aviso-camara-texto'),
@@ -115,6 +129,7 @@ const estado = {
   cargandoRollo: false,
   bloqueado: false,        // true mientras "avanza el rollo" después de un disparo
   modoCamara: 'environment',
+  filtro: FILTRO_INICIAL,
   stream: null,
   tokenCamara: 0,
   camaraLista: false,
@@ -155,6 +170,7 @@ function init() {
   if (codigoGuardado) el.codigo.value = codigoGuardado;
   pintarResumenRollo();
   prepararInstalar();
+  prepararFiltros();
 
   // Si se recargó estando en la cámara, partimos limpios en la portada.
   if (history.state && history.state.camara) history.replaceState(null, '');
@@ -407,7 +423,7 @@ function entrarACamara(volviendo, sinConexion) {
   mostrarPantalla('camara');
   ocultarAvisoCamara();
   iniciarCamara();
-  setTimeout(prepararFiltro, 400); // tablas del filtro listas antes de la primera foto
+  setTimeout(() => prepararTablasDe(estado.filtro), 400); // tablas listas antes de la primera foto
 
   const primer = estado.nombre.split(' ')[0];
   if (sinConexion) {
@@ -433,6 +449,7 @@ function volverAPortada() {
 }
 
 function irAPortada() {
+  cerrarMenuFiltros();
   detenerCamara();
   liberarWakeLock();
   salirPantallaCompleta();
@@ -481,6 +498,7 @@ function pintarResumenRollo() {
 }
 
 function terminarRollo(yaEstabaLleno, motivo) {
+  cerrarMenuFiltros();
   detenerCamara();
   liberarWakeLock();
   salirPantallaCompleta();
@@ -585,6 +603,93 @@ async function iniciarCamara() {
   }
 }
 
+/* ---- Selector de filtro ---- */
+
+function prepararFiltros() {
+  const disponibles = Object.keys(FILTROS);
+  const guardado = leerLS('camara:filtro');
+  let inicial = FILTRO_INICIAL;
+  if (OFRECER_FILTROS && guardado && FILTROS[guardado]) inicial = guardado;
+  if (!FILTROS[inicial]) inicial = disponibles[0] || 'normal';
+  aplicarFiltroElegido(inicial);
+
+  if (!OFRECER_FILTROS || disponibles.length < 2) return;
+
+  // Una opción por filtro, con una muestra: la foto de portada con la vista previa de ese filtro.
+  const muestra = FOTOS_PORTADA.length ? srcPortada(FOTOS_PORTADA[0]) : '';
+  disponibles.forEach((clave) => {
+    const f = FILTROS[clave];
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'opcion-filtro';
+    b.dataset.filtro = clave;
+    b.setAttribute('role', 'menuitemradio');
+    const img = document.createElement('span');
+    img.className = 'opcion-muestra';
+    img.dataset.filtro = clave;
+    if (muestra) img.style.backgroundImage = `url("${muestra}")`;
+    const textos = document.createElement('span');
+    textos.className = 'opcion-textos';
+    const nombre = document.createElement('b');
+    nombre.textContent = f.nombre;
+    const detalle = document.createElement('small');
+    detalle.textContent = f.detalle || '';
+    textos.append(nombre, detalle);
+    b.append(img, textos);
+    b.addEventListener('click', () => elegirFiltro(clave));
+    el.opcionesFiltro.appendChild(b);
+  });
+  marcarOpcionFiltro();
+
+  el.btnFiltro.hidden = false;
+  el.btnFiltro.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (el.menuFiltros.hidden) abrirMenuFiltros(); else cerrarMenuFiltros();
+  });
+  // Tocar fuera del menú lo cierra.
+  el.camara.addEventListener('pointerdown', (e) => {
+    if (el.menuFiltros.hidden) return;
+    if (!el.menuFiltros.contains(e.target) && !el.btnFiltro.contains(e.target)) cerrarMenuFiltros();
+  });
+}
+
+function aplicarFiltroElegido(clave) {
+  estado.filtro = clave;
+  document.body.dataset.filtro = clave;        // la vista previa en vivo cambia por CSS
+  el.btnFiltroNombre.textContent = FILTROS[clave] ? FILTROS[clave].corto : clave;
+}
+
+function elegirFiltro(clave) {
+  if (!FILTROS[clave]) return;
+  const cambio = clave !== estado.filtro;
+  aplicarFiltroElegido(clave);
+  guardarLS('camara:filtro', clave);
+  marcarOpcionFiltro();
+  cerrarMenuFiltros();
+  if (cambio) {
+    toast(`Filtro: ${FILTROS[clave].nombre}`, 1800);
+    setTimeout(() => prepararTablasDe(clave), 300);
+  }
+}
+
+function marcarOpcionFiltro() {
+  el.opcionesFiltro.querySelectorAll('.opcion-filtro').forEach((b) => {
+    b.setAttribute('aria-checked', String(b.dataset.filtro === estado.filtro));
+  });
+}
+
+function abrirMenuFiltros() {
+  el.toast.classList.remove('visible');   // que el aviso no tape el menú
+  el.menuFiltros.hidden = false;
+  el.btnFiltro.setAttribute('aria-expanded', 'true');
+}
+
+function cerrarMenuFiltros() {
+  if (el.menuFiltros.hidden) return;
+  el.menuFiltros.hidden = true;
+  el.btnFiltro.setAttribute('aria-expanded', 'false');
+}
+
 function detenerCamara() {
   estado.tokenCamara++;
   estado.camaraLista = false;
@@ -686,6 +791,7 @@ function alCambiarVisibilidad() {
 
 function disparar() {
   if (estado.bloqueado || !estado.camaraLista || estado.restantes <= 0 || estado.pantalla !== 'camara') return;
+  cerrarMenuFiltros();
 
   // Capturamos el cuadro EXACTO del momento del toque, antes de cualquier otra cosa.
   let lienzo;
@@ -709,6 +815,7 @@ function disparar() {
     id: nuevoId(),
     nombre: estado.nombre,
     codigo: estado.codigo,
+    filtro: estado.filtro,   // el filtro elegido al momento de disparar
     blob: null,
     original: null,
     intentos: 0,
@@ -922,11 +1029,17 @@ async function procesarFoto(lienzo, item) {
   const H = lienzo.height;
   const ctx = lienzo.getContext('2d');
 
-  if (GUARDAR_ORIGINAL) item.original = await canvasABlob(lienzo, CALIDAD_JPEG);
+  const filtro = item.filtro || FILTRO_INICIAL;
+  if (GUARDAR_ORIGINAL && filtro !== 'normal') item.original = await canvasABlob(lienzo, CALIDAD_JPEG);
 
-  aplicarFiltro(ctx, W, H);
-  if (Math.random() < PROB_LIGHT_LEAK) dibujarLightLeak(ctx, W, H);
-  if (ESTILO_FECHA) estamparFecha(ctx, W, H, new Date());
+  if (filtro === 'desechable') {
+    aplicarFiltro(ctx, W, H);
+    if (Math.random() < PROB_LIGHT_LEAK) dibujarLightLeak(ctx, W, H);
+    if (ESTILO_FECHA) estamparFecha(ctx, W, H, new Date());
+  } else if (filtro === 'a6') {
+    aplicarFiltroA6(ctx, W, H);
+  }
+  // 'normal': la foto queda tal cual (solo recortada a la proporción y achicada).
 
   item.blob = await canvasABlob(lienzo, CALIDAD_JPEG);
 
@@ -1069,6 +1182,61 @@ function aplicarFiltro(ctx, W, H) {
     }
   }
   ctx.putImageData(img, 0, 0);
+}
+
+/* ---- Filtro A6 · Analog: look de película suave, inspirado en los presets "analog" ----
+   Negros lavados (no bajan de ~30) y blancos que no llegan a 255, contraste bajo,
+   medios un poco más luminosos, colores apagados (los verdes aún más), luces
+   cálidas color durazno y sombras con un toque rosado. Sin grano, viñeta ni fecha. */
+
+let tablasA6 = null;
+
+function prepararA6() {
+  if (tablasA6) return tablasA6;
+  const curva = new Uint8Array(256);
+  const tonoR = new Int8Array(256);
+  const tonoG = new Int8Array(256);
+  const tonoB = new Int8Array(256);
+  const negro = 30 / 255;
+  const blanco = 244 / 255;
+
+  for (let v = 0; v < 256; v++) {
+    const t = v / 255;
+    let x = Math.pow(t, 0.92);                          // medios más luminosos
+    x = x + (x * x * (3 - 2 * x) - x) * 0.12;           // un poquito de cuerpo en los medios
+    curva[v] = Math.round(255 * (negro + (blanco - negro) * x));
+
+    const luces = suave(0.55, 1, t);
+    const sombras = 1 - suave(0, 0.4, t);
+    const medios = 1 - Math.abs(2 * t - 1);
+    tonoR[v] = Math.round(9 * luces + 5 * medios + 4 * sombras);    // calidez general
+    tonoG[v] = Math.round(3 * luces + 1 * medios - 3 * sombras);    // sombras hacia el rosado
+    tonoB[v] = Math.round(-10 * luces - 4 * medios + 5 * sombras);  // luces durazno, sombras lila
+  }
+  tablasA6 = { curva, tonoR, tonoG, tonoB };
+  return tablasA6;
+}
+
+function aplicarFiltroA6(ctx, W, H) {
+  const { curva, tonoR, tonoG, tonoB } = prepararA6();
+  const img = ctx.getImageData(0, 0, W, H);
+  const d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const r0 = d[i], g0 = d[i + 1], b0 = d[i + 2];
+    const l = (r0 * 77 + g0 * 150 + b0 * 29) >> 8;
+    const sat = (g0 > r0 && g0 > b0) ? 160 : 200;            // 63 % en verdes, 78 % en el resto
+    const lc = curva[l];
+    d[i]     = curva[l + (((r0 - l) * sat) >> 8)] + tonoR[lc];
+    d[i + 1] = curva[l + (((g0 - l) * sat) >> 8)] + tonoG[lc];
+    d[i + 2] = curva[l + (((b0 - l) * sat) >> 8)] + tonoB[lc];
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+/** Deja listas las tablas del filtro elegido (para que la primera foto no se demore). */
+function prepararTablasDe(filtro) {
+  if (filtro === 'desechable') prepararFiltro();
+  else if (filtro === 'a6') prepararA6();
 }
 
 /** Mancha de luz rojiza/naranja en un borde al azar (blend "screen"). */

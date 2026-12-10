@@ -349,6 +349,21 @@ input[type="text"]:focus {
 }
 #visor.espejo { transform: scaleX(-1); }
 
+/* Vista previa según el filtro elegido (la foto final se procesa en canvas, ver app.js) */
+body[data-filtro="a6"] #visor,
+.opcion-muestra[data-filtro="a6"] {
+  filter: contrast(.84) brightness(1.07) saturate(.8) sepia(.14) hue-rotate(-4deg);
+}
+body[data-filtro="normal"] #visor,
+.opcion-muestra[data-filtro="normal"] { filter: none; }
+.opcion-muestra[data-filtro="desechable"] {
+  filter: sepia(.2) saturate(.85) contrast(1.05) brightness(1.03);
+}
+body[data-filtro="a6"] .vineta,
+body[data-filtro="a6"] .grano-marco,
+body[data-filtro="normal"] .vineta,
+body[data-filtro="normal"] .grano-marco { display: none; }
+
 .vineta {
   position: absolute;
   inset: 0;
@@ -561,6 +576,108 @@ input[type="text"]:focus {
   align-items: center;
   padding: 44px calc(var(--s-der) + 26px) calc(var(--s-abajo) + 26px) calc(var(--s-izq) + 26px);
   background: linear-gradient(rgba(0, 0, 0, 0), rgba(0, 0, 0, .55));
+}
+
+/* ---- Botón y menú de filtros ---- */
+.btn-filtro {
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: start;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 1px;
+  min-height: 54px;
+  max-width: 100%;
+  padding: 7px 13px;
+  color: var(--crema);
+  background: rgba(16, 13, 10, .45);
+  border: 1.5px solid rgba(243, 234, 215, .55);
+  border-radius: 16px;
+  text-align: left;
+}
+.btn-filtro[aria-expanded="true"] { border-color: var(--naranjo); background: rgba(16, 13, 10, .7); }
+.btn-filtro:active { transform: scale(.96); }
+.btn-filtro-etiqueta {
+  font-size: 10px;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+  color: var(--ambar);
+}
+.btn-filtro-nombre {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.menu-filtros {
+  position: absolute;
+  left: calc(var(--s-izq) + 16px);
+  bottom: calc(var(--s-abajo) + 116px);
+  z-index: 6;
+  width: min(320px, calc(100% - 32px));
+  padding: 12px;
+  color: var(--crema);
+  background: rgba(16, 13, 10, .88);
+  border: 1px solid rgba(243, 234, 215, .25);
+  border-radius: 18px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+.menu-filtros-titulo {
+  margin: 2px 4px 10px;
+  font-size: 11px;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+  color: var(--ambar);
+}
+.opciones-filtro {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.opcion-filtro {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 8px;
+  text-align: left;
+  color: var(--crema);
+  background: transparent;
+  border: 1.5px solid transparent;
+  border-radius: 12px;
+}
+.opcion-filtro[aria-checked="true"] {
+  border-color: var(--naranjo);
+  background: rgba(255, 106, 19, .14);
+}
+.opcion-filtro:active { background: rgba(243, 234, 215, .1); }
+.opcion-muestra {
+  flex: none;
+  width: 52px;
+  height: 52px;
+  border-radius: 8px;
+  background: #3a332c center / cover no-repeat;
+  border: 2px solid var(--crema);
+}
+.opcion-textos {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.opcion-textos b { font-size: 14.5px; }
+.opcion-textos small {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--crema-2);
+  opacity: .85;
 }
 
 .miniatura {
@@ -782,6 +899,14 @@ body[data-pantalla="fin"] .toast { bottom: calc(var(--s-abajo) + 24px); }
   .btn-girar  { grid-column: 1; grid-row: 1; justify-self: center; align-self: start; }
   .btn-disparo { grid-column: 1; grid-row: 2; width: 74px; height: 74px; }
   .miniatura  { grid-column: 1; grid-row: 3; justify-self: center; align-self: end; }
+  .btn-filtro { grid-column: 1; grid-row: 3; justify-self: center; align-self: end; max-width: 110px; }
+  .menu-filtros {
+    left: auto;
+    right: calc(var(--s-der) + 132px);
+    bottom: calc(var(--s-abajo) + 16px);
+    max-height: calc(100% - 32px);
+    overflow-y: auto;
+  }
   .toast { bottom: calc(var(--s-abajo) + 20px); }
   .copia { max-width: 300px; }
 }
