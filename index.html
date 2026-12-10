@@ -11,6 +11,9 @@
   <meta name="description" content="Cumpleaños de Martina y Fernanda: cámara desechable de 28 fotos, sin mirar, se revelan después.">
   <title>Cumpleaños Martina y Fernanda · Cámara desechable</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%93%B7%3C/text%3E%3C/svg%3E">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icono/icono-180.png">
+  <meta name="apple-mobile-web-app-title" content="Cámara cumple">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&display=swap">
@@ -56,9 +59,17 @@
                  placeholder="Te lo dieron los anfitriones">
         </div>
 
+        <p id="resumen-rollo" class="resumen-rollo" hidden></p>
         <p id="msg-inicio" class="msg" role="alert"></p>
         <button id="btn-cargar" class="btn-principal" type="submit">Cargar rollo</button>
       </form>
+
+      <!-- Para volver a la cámara sin buscar el link ni el QR -->
+      <div id="instalar" class="instalar" hidden>
+        <button id="btn-instalar" class="btn-instalar" type="button">📲 Agregar ícono al celular</button>
+        <p class="instalar-texto">Así vuelves a la cámara con un toque, sin buscar el link.</p>
+        <p id="instalar-ayuda" class="instalar-ayuda" hidden></p>
+      </div>
 
       <p id="aviso-demo" class="aviso-demo" hidden>
         <strong>Modo demo:</strong> falta poner <code>URL_SCRIPT</code> en <code>app.js</code>.
@@ -79,7 +90,10 @@
 
     <header class="barra-sup">
       <div class="info">
-        <button id="chip-nombre" class="chip" type="button" title="Cambiar de persona">—</button>
+        <div class="fila-chips">
+          <button id="btn-portada" class="chip chip-portada" type="button" aria-label="Volver a la portada (tu rollo queda guardado)">‹ Portada</button>
+          <span id="chip-nombre" class="chip">—</span>
+        </div>
         <button id="estado-subida" class="chip estado-subida" type="button" hidden>
           <span class="punto" aria-hidden="true"></span><span id="estado-texto"></span>
         </button>
@@ -112,6 +126,7 @@
         <p class="aviso-emoji" aria-hidden="true">📷</p>
         <p id="aviso-camara-texto"></p>
         <button id="btn-reintentar-camara" class="btn-principal" type="button">Reintentar</button>
+        <button id="btn-portada-aviso" class="btn-secundario" type="button">Volver a la portada</button>
       </div>
     </div>
   </section>
@@ -124,6 +139,7 @@
       <p id="fin-texto" class="fin-texto"></p>
       <p id="fin-estado" class="fin-estado" role="status" aria-live="polite"></p>
       <div id="galeria" class="galeria" hidden></div>
+      <button id="btn-portada-fin" class="btn-principal" type="button">Volver a la portada</button>
       <button id="btn-otro" class="btn-secundario" type="button">¿Otra persona? Cargar otro rollo</button>
     </div>
     <div class="tira" aria-hidden="true"></div>

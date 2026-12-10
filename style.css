@@ -265,6 +265,49 @@ input[type="text"]:focus {
 .btn-principal:disabled { opacity: .7; cursor: progress; }
 .btn-principal:focus-visible { outline: 3px solid var(--naranjo); outline-offset: 3px; }
 
+.resumen-rollo {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--cafe);
+}
+
+/* ---- Agregar a la pantalla de inicio ---- */
+.instalar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  background: var(--papel);
+  border: 2px solid var(--negro);
+  border-radius: 14px;
+}
+.btn-instalar {
+  padding: 11px 12px;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--negro);
+  background: var(--ambar);
+  border: 2px solid var(--negro);
+  border-radius: 11px;
+}
+.btn-instalar:active { transform: translateY(1px); background: var(--naranjo); }
+.instalar-texto,
+.instalar-ayuda {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--gris);
+}
+.instalar-ayuda {
+  padding-top: 6px;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--negro);
+  border-top: 1px dashed var(--crema-2);
+}
+
 .aviso-demo {
   margin: 4px 0 0;
   padding: 10px 12px;
@@ -398,6 +441,22 @@ input[type="text"]:focus {
   border: 1px solid rgba(243, 234, 215, .3);
   border-radius: 999px;
 }
+
+.fila-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.fila-chips .chip { max-width: 36vw; }
+.chip-portada {
+  flex: none;
+  padding: 8px 12px;           /* un poco más grande: es para tocarlo */
+  background: rgba(16, 13, 10, .62);
+  border-color: rgba(243, 234, 215, .55);
+}
+.chip-portada:active { background: rgba(255, 106, 19, .55); }
 
 .estado-subida {
   display: inline-flex;
@@ -579,6 +638,7 @@ input[type="text"]:focus {
 }
 .aviso-tarjeta .aviso-emoji { font-size: 34px; margin-bottom: 6px; }
 .aviso-tarjeta .btn-principal { width: 100%; }
+.aviso-tarjeta .btn-secundario { margin-top: 10px; color: var(--gris); }
 
 
 /* ============================== FIN DEL ROLLO ============================== */
@@ -654,6 +714,13 @@ input[type="text"]:focus {
   object-fit: cover;
   border-radius: 4px;
   background: #222;
+}
+
+.fin-contenido .btn-principal {   /* sobre fondo negro: botón crema */
+  margin-top: 12px;
+  color: var(--negro);
+  background: var(--crema);
+  border-color: var(--crema);
 }
 
 .btn-secundario {

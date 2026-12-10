@@ -1,0 +1,16 @@
+{
+  "name": "Cumpleaños Martina y Fernanda · Cámara desechable",
+  "short_name": "Cámara cumple",
+  "description": "Cámara desechable de 28 fotos para el cumpleaños de Martina y Fernanda.",
+  "lang": "es-CL",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f3ead7",
+  "theme_color": "#171411",
+  "icons": [
+    { "src": "icono/icono-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icono/icono-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icono/icono-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

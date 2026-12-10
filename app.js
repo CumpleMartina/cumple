@@ -21,7 +21,13 @@ const PORTADA_NOMBRES = 'Martina y Fernanda';
 // Fotos de la portada (rutas relativas a index.html). Se van turnando según la hora:
 // con 5 minutos, a las 10:15 sale una, a las 10:20 la siguiente, a las 10:25 la otra…
 // Todos los que entren en el mismo bloque de 5 minutos ven la misma foto.
-const FOTOS_PORTADA = ['portada/foto-1.jpg', 'portada/foto-2.jpg', 'portada/foto-3.jpg'];
+// Una foto vertical puede llevar "encuadre" (CSS object-position) para elegir qué parte se ve.
+const FOTOS_PORTADA = [
+  'portada/foto-1.jpg',
+  'portada/foto-2.jpg',
+  'portada/foto-3.jpg',
+  { src: 'portada/foto-4.jpg', encuadre: 'center 33%' },   // vertical: se ve el "24" y las caras
+];
 const MINUTOS_POR_FOTO = 5;
 
 /* Foto y filtro análogo */
@@ -63,7 +69,11 @@ const el = {
   codigo: $('input-codigo'),
   cargar: $('btn-cargar'),
   msgInicio: $('msg-inicio'),
+  resumenRollo: $('resumen-rollo'),
   avisoDemo: $('aviso-demo'),
+  instalar: $('instalar'),
+  btnInstalar: $('btn-instalar'),
+  instalarAyuda: $('instalar-ayuda'),
   portada: $('portada'),
   portadaImgs: [$('portada-img-a'), $('portada-img-b')],
   portadaFecha: $('portada-fecha'),
@@ -73,6 +83,9 @@ const el = {
   grano: $('grano'),
   flash: $('flash'),
   chipNombre: $('chip-nombre'),
+  btnPortada: $('btn-portada'),
+  btnPortadaAviso: $('btn-portada-aviso'),
+  btnPortadaFin: $('btn-portada-fin'),
   estadoSubida: $('estado-subida'),
   estadoTexto: $('estado-texto'),
   contador: $('contador'),
@@ -140,6 +153,11 @@ function init() {
   if (nombreGuardado) el.nombre.value = nombreGuardado;
   const codigoGuardado = leerLS('camara:codigo');
   if (codigoGuardado) el.codigo.value = codigoGuardado;
+  pintarResumenRollo();
+  prepararInstalar();
+
+  // Si se recargó estando en la cámara, partimos limpios en la portada.
+  if (history.state && history.state.camara) history.replaceState(null, '');
 
   prepararGranoVivo();
   if (document.fonts && document.fonts.load) {
@@ -150,8 +168,13 @@ function init() {
   el.disparo.addEventListener('click', disparar);
   el.girar.addEventListener('click', girarCamara);
   el.reintentarCamara.addEventListener('click', iniciarCamara);
-  el.chipNombre.addEventListener('click', () => cambiarPersona(true));
-  el.otro.addEventListener('click', () => cambiarPersona(false));
+  el.nombre.addEventListener('input', pintarResumenRollo);
+  el.btnPortada.addEventListener('click', volverAPortada);
+  el.btnPortadaAviso.addEventListener('click', volverAPortada);
+  el.btnPortadaFin.addEventListener('click', volverAPortada);
+  el.otro.addEventListener('click', cambiarPersona);
+  // Botón/gesto "atrás" del celular dentro de la cámara → vuelve a la portada (no se sale de la página).
+  window.addEventListener('popstate', () => { if (estado.pantalla !== 'inicio') irAPortada(); });
   el.estadoSubida.addEventListener('click', reintentarAhora);
   el.miniatura.addEventListener('click', () => {
     if (fotosSesion.length) window.open(fotosSesion[fotosSesion.length - 1], '_blank');
@@ -183,8 +206,11 @@ let timerPortada = null;
 
 function iniciarPortada() {
   if (!FOTOS_PORTADA.length) { el.portada.hidden = true; return; }
-  el.portadaFecha.textContent = textoFecha(new Date());
   mostrarFotoPortada();
+}
+
+function srcPortada(foto) {
+  return typeof foto === 'string' ? foto : foto.src;
 }
 
 /**
@@ -200,14 +226,19 @@ function mostrarFotoPortada() {
   clearTimeout(timerPortada);
   if (!FOTOS_PORTADA.length) return;
 
+  // La fecha de la copia es siempre la de hoy (se refresca en cada cambio de foto).
+  el.portadaFecha.textContent = textoFecha(new Date());
+
   const idx = indiceFotoPortada();
   if (idx !== fotoPortadaIdx) {
     fotoPortadaIdx = idx;
     const actual = el.portadaImgs[imgPortadaActiva];
     const siguiente = el.portadaImgs[1 - imgPortadaActiva];
-    const url = FOTOS_PORTADA[idx];
+    const foto = FOTOS_PORTADA[idx];
+    const url = srcPortada(foto);
     const cambiar = () => {
       siguiente.onload = null;
+      siguiente.style.objectPosition = (typeof foto === 'object' && foto.encuadre) || '';
       siguiente.classList.add('visible');   // fundido entre la foto anterior y la nueva
       actual.classList.remove('visible');
       imgPortadaActiva = 1 - imgPortadaActiva;
@@ -219,12 +250,57 @@ function mostrarFotoPortada() {
       siguiente.src = url;
     }
     // Precargamos la que viene para que el cambio sea instantáneo.
-    new Image().src = FOTOS_PORTADA[(idx + 1) % FOTOS_PORTADA.length];
+    new Image().src = srcPortada(FOTOS_PORTADA[(idx + 1) % FOTOS_PORTADA.length]);
   }
 
   // Programar el próximo cambio justo en el siguiente bloque (ej: 10:20:00).
   const periodo = MINUTOS_POR_FOTO * 60000;
   timerPortada = setTimeout(mostrarFotoPortada, periodo - (Date.now() % periodo) + 300);
+}
+
+/* ---- "Agregar a la pantalla de inicio": un ícono en el celular para volver sin buscar el link ---- */
+
+let eventoInstalar = null;
+
+function prepararInstalar() {
+  window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); eventoInstalar = e; });
+  window.addEventListener('appinstalled', () => { el.instalar.hidden = true; eventoInstalar = null; });
+
+  const yaInstalada = window.matchMedia('(display-mode: standalone)').matches ||
+    window.matchMedia('(display-mode: fullscreen)').matches || navigator.standalone === true;
+  const celular = window.matchMedia('(pointer: coarse)').matches;
+  if (yaInstalada || !celular) return;
+
+  el.instalar.hidden = false;
+  el.btnInstalar.addEventListener('click', instalarApp);
+}
+
+async function instalarApp() {
+  if (eventoInstalar) {            // Chrome Android: muestra su propio cuadro "Instalar"
+    const e = eventoInstalar;
+    eventoInstalar = null;
+    try {
+      e.prompt();
+      const r = await e.userChoice;
+      if (r && r.outcome === 'accepted') el.instalar.hidden = true;
+      return;
+    } catch (err) { /* seguimos con las instrucciones */ }
+  }
+  const ua = navigator.userAgent;
+  const ios = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const enApp = /Instagram|FBAN|FBAV|FB_IAB|Line\/|TikTok|Snapchat/i.test(ua);
+  let texto;
+  if (enApp) {
+    texto = 'Primero abre esta página en Safari o Chrome (menú ⋯ → «Abrir en el navegador») y desde ahí agrégala.';
+  } else if (ios) {
+    texto = 'En Safari toca Compartir (el cuadrado con la flecha ↑) y elige «Agregar a inicio». ' +
+      'Te queda un ícono como el de una app.';
+  } else {
+    texto = 'Toca el menú ⋮ de Chrome (arriba a la derecha) y elige «Agregar a la pantalla principal» ' +
+      'o «Instalar app». Te queda un ícono como el de una app.';
+  }
+  el.instalarAyuda.textContent = texto;
+  el.instalarAyuda.hidden = false;
 }
 
 /** Pregunta al backend si hay código de evento y cuál es el máximo. */
@@ -320,7 +396,7 @@ async function alCargarRollo(ev) {
   } finally {
     estado.cargandoRollo = false;
     el.cargar.disabled = false;
-    el.cargar.textContent = 'Cargar rollo';
+    pintarResumenRollo();
   }
 }
 
@@ -343,15 +419,65 @@ function entrarACamara(volviendo, sinConexion) {
   }
 }
 
-function cambiarPersona(preguntar) {
-  if (preguntar && !window.confirm('¿Cambiar de persona? Este rollo queda guardado y las fotos pendientes se siguen subiendo.')) return;
+/**
+ * Volver a la portada desde la cámara o desde el final. El rollo queda guardado
+ * (el nombre sigue escrito) y las fotos pendientes se siguen subiendo mientras
+ * la página esté abierta. Desde la portada se vuelve a la cámara con un toque.
+ */
+function volverAPortada() {
+  const habiaEntrada = !!(history.state && history.state.camara);
+  irAPortada();
+  // Sacamos del historial la entrada que agregamos al abrir la cámara
+  // (el popstate que provoca no hace nada porque ya estamos en la portada).
+  if (habiaEntrada) history.back();
+}
+
+function irAPortada() {
   detenerCamara();
   liberarWakeLock();
   salirPantallaCompleta();
-  el.nombre.value = '';
+  ocultarAvisoCamara();
+  el.toast.classList.remove('visible');
+  if (estado.nombre) el.nombre.value = estado.nombre;   // el nombre ya ordenado ("Hernán Núñez")
   mostrarMsgInicio('');
   mostrarPantalla('inicio');
   pintarEstadoSubida();
+  pintarResumenRollo();
+  mostrarFotoPortada();
+  window.scrollTo(0, 0);
+}
+
+/** "¿Otra persona?": vuelve a la portada con el nombre en blanco (el rollo anterior queda guardado). */
+function cambiarPersona() {
+  volverAPortada();
+  el.nombre.value = '';
+  pintarResumenRollo();
+}
+
+/**
+ * En la portada, si el nombre escrito es el del rollo de este celular, muestra
+ * cuántas fotos quedan y el botón dice "Seguir sacando fotos".
+ */
+function pintarResumenRollo() {
+  const nombre = normalizarNombre(el.nombre.value);
+  const esMiRollo = !!nombre && nombre === leerLS('camara:nombre');
+  const tomadas = esMiRollo ? leerCacheRollo(nombre) : null;
+
+  let texto = '';
+  let seguir = false;
+  if (tomadas !== null) {
+    const quedan = Math.max(0, estado.max - tomadas);
+    texto = quedan > 0
+      ? `🎞️ Te ${quedan === 1 ? 'queda 1 foto' : `quedan ${quedan} fotos`} en tu rollo.`
+      : `🎞️ Ya usaste tus ${estado.max} fotos.`;
+    const pendientes = pendientesDe(nombre);
+    if (pendientes > 0) texto += ` Subiendo ${pendientes === 1 ? '1 foto' : `${pendientes} fotos`}…`;
+    seguir = tomadas > 0 && quedan > 0;
+  }
+
+  el.resumenRollo.textContent = texto;
+  el.resumenRollo.hidden = !texto;
+  if (!estado.cargandoRollo) el.cargar.textContent = seguir ? 'Seguir sacando fotos 📷' : 'Cargar rollo';
 }
 
 function terminarRollo(yaEstabaLleno, motivo) {
@@ -502,7 +628,9 @@ function mensajeErrorCamara(err) {
     return 'No tenemos permiso para usar la cámara. ' +
       'En iPhone: toca «aA» en la barra de Safari → Configuración del sitio web → Cámara → Permitir. ' +
       'En Android: toca el ícono junto a la dirección → Permisos → Cámara → Permitir. ' +
-      'Después toca «Reintentar».' + tipApp;
+      'Después toca «Reintentar». ' +
+      'Si Android dice que «el sitio no puede solicitar permiso», cierra las burbujas de chat ' +
+      '(Messenger, WhatsApp) o apps que estén encima de la pantalla y vuelve a intentarlo.' + tipApp;
   }
   if (nombre === 'NotFoundError' || nombre === 'DevicesNotFoundError' || nombre === 'OverconstrainedError') {
     return 'No encontramos ninguna cámara en este dispositivo.' + tipApp;
@@ -1318,6 +1446,8 @@ function pintarEstadoSubida() {
   } else {
     el.finEstado.textContent = '';
   }
+
+  if (estado.pantalla === 'inicio') pintarResumenRollo();
 }
 
 function avisarAntesDeSalir(e) {
@@ -1409,6 +1539,11 @@ function normalizarNombre(texto) {
 }
 
 function mostrarPantalla(nombre) {
+  // Al salir de la portada agregamos una entrada al historial: así el "atrás"
+  // del celular vuelve a la portada en vez de cerrar la página.
+  if (nombre !== 'inicio' && !(history.state && history.state.camara)) {
+    try { history.pushState({ camara: true }, ''); } catch (e) { /* */ }
+  }
   estado.pantalla = nombre;
   document.body.dataset.pantalla = nombre;
   el.inicio.classList.toggle('activa', nombre === 'inicio');
