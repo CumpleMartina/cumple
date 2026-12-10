@@ -473,6 +473,65 @@ body[data-filtro="normal"] .grano-marco { display: none; }
 }
 .chip-portada:active { background: rgba(255, 106, 19, .55); }
 
+.chip-flash {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 12px 7px 9px;
+}
+.chip-flash[data-modo="si"] { color: var(--negro); background: var(--ambar); border-color: var(--ambar); }
+.chip-flash[data-modo="auto"] svg { color: var(--ambar); }
+.chip-flash[data-modo="no"] svg { opacity: .5; }
+.chip-flash.sin-flash { opacity: .55; }
+
+/* ---- Lentes / zoom: 0.6 · 1× · 2 · 3, sobre el obturador ---- */
+.lentes {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--s-abajo) + 148px);
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  transform: translateX(-50%);
+  background: rgba(16, 13, 10, .45);
+  border-radius: 999px;
+}
+.lente {
+  display: grid;
+  place-items: center;
+  min-width: 34px;
+  height: 34px;
+  padding: 0 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--crema);
+  background: rgba(16, 13, 10, .55);
+  border: 0;
+  border-radius: 999px;
+  transition: transform .12s ease;
+}
+.lente[aria-checked="true"] {
+  min-width: 40px;
+  height: 40px;
+  font-size: 13px;
+  color: var(--ambar);
+  background: rgba(16, 13, 10, .8);
+}
+.lente:active { transform: scale(.92); }
+
+/* Flash de pantalla (selfies) */
+.luz-pantalla {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  background: #fffaf2;
+  opacity: 0;
+  pointer-events: none;
+}
+.luz-pantalla.encendida { opacity: 1; }   /* sin transición: se prende y apaga al instante */
+
 .estado-subida {
   display: inline-flex;
   align-items: center;
@@ -882,6 +941,7 @@ body[data-filtro="normal"] .grano-marco { display: none; }
 }
 body[data-pantalla="inicio"] .toast,
 body[data-pantalla="fin"] .toast { bottom: calc(var(--s-abajo) + 24px); }
+body[data-pantalla="camara"] .toast { bottom: calc(var(--s-abajo) + 206px); } /* sobre los botones de zoom */
 
 
 /* ============================== HORIZONTAL ============================== */
@@ -900,6 +960,14 @@ body[data-pantalla="fin"] .toast { bottom: calc(var(--s-abajo) + 24px); }
   .btn-disparo { grid-column: 1; grid-row: 2; width: 74px; height: 74px; }
   .miniatura  { grid-column: 1; grid-row: 3; justify-self: center; align-self: end; }
   .btn-filtro { grid-column: 1; grid-row: 3; justify-self: center; align-self: end; max-width: 110px; }
+  .lentes {
+    left: auto;
+    right: calc(var(--s-der) + 136px);
+    top: 50%;
+    bottom: auto;
+    flex-direction: column;
+    transform: translateY(-50%);
+  }
   .menu-filtros {
     left: auto;
     right: calc(var(--s-der) + 132px);
@@ -907,7 +975,8 @@ body[data-pantalla="fin"] .toast { bottom: calc(var(--s-abajo) + 24px); }
     max-height: calc(100% - 32px);
     overflow-y: auto;
   }
-  .toast { bottom: calc(var(--s-abajo) + 20px); }
+  .toast,
+  body[data-pantalla="camara"] .toast { bottom: calc(var(--s-abajo) + 20px); }
   .copia { max-width: 300px; }
 }
 

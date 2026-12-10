@@ -56,6 +56,9 @@ const TIEMPO_AVANCE_MS = 900;      // "avance del rollo": espera mínima entre u
 const SONIDO = true;               // obturador sintetizado con Web Audio
 const VIBRAR = true;               // vibración corta (solo Android)
 const PANTALLA_COMPLETA = true;    // intenta pantalla completa en Android al cargar el rollo
+const OFRECER_ZOOM = true;         // botones 0.6 · 1 · 2 · 3 (solo los que el celular deje usar)
+const OFRECER_FLASH = true;        // botón de flash: Auto / Sí / No
+const UMBRAL_FLASH_AUTO = 60;      // en "Auto" el flash salta si la imagen está más oscura que esto (0-255)
 
 /* Subida */
 const MAX_REINTENTOS = 3;          // reintentos seguidos por foto antes de pausar la cola
@@ -103,6 +106,10 @@ const el = {
   quedan: $('quedan'),
   disparo: $('btn-disparo'),
   girar: $('btn-girar'),
+  lentes: $('lentes'),
+  btnFlash: $('btn-flash'),
+  btnFlashTexto: $('btn-flash-texto'),
+  luzPantalla: $('luz-pantalla'),
   btnFiltro: $('btn-filtro'),
   btnFiltroNombre: $('btn-filtro-nombre'),
   menuFiltros: $('menu-filtros'),
@@ -130,6 +137,12 @@ const estado = {
   bloqueado: false,        // true mientras "avanza el rollo" después de un disparo
   modoCamara: 'environment',
   filtro: FILTRO_INICIAL,
+  lenteId: null,           // deviceId del lente elegido (null = el que dé el celular por defecto)
+  principalId: null,       // deviceId de la cámara trasera "normal" (1×)
+  zoomCaps: null,          // { min, max } de zoom de la cámara trasera normal, si el celular lo permite
+  lente: '1',              // etiqueta del lente/zoom elegido
+  flash: 'auto',           // 'auto' | 'si' | 'no'
+  torch: false,            // la cámara abierta tiene linterna controlable
   stream: null,
   tokenCamara: 0,
   camaraLista: false,
@@ -183,6 +196,9 @@ function init() {
   el.form.addEventListener('submit', alCargarRollo);
   el.disparo.addEventListener('click', disparar);
   el.girar.addEventListener('click', girarCamara);
+  const flashGuardado = leerLS('camara:flash');
+  if (['auto', 'si', 'no'].includes(flashGuardado)) estado.flash = flashGuardado;
+  el.btnFlash.addEventListener('click', cambiarFlash);
   el.reintentarCamara.addEventListener('click', iniciarCamara);
   el.nombre.addEventListener('input', pintarResumenRollo);
   el.btnPortada.addEventListener('click', volverAPortada);
@@ -544,21 +560,13 @@ async function iniciarCamara() {
   try {
     let stream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: {
-          facingMode: { ideal: estado.modoCamara },
-          width: { ideal: 1920 },
-          height: { ideal: 1440 },
-        },
-      });
+      stream = await abrirStream(estado.lenteId);
     } catch (err) {
-      // Algunas cámaras no aceptan la resolución pedida: probamos sin exigencias.
-      if (err && (err.name === 'OverconstrainedError' || err.name === 'ConstraintNotSatisfiedError')) {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: estado.modoCamara } });
-      } else {
-        throw err;
-      }
+      // Si el lente elegido no abre (0.6, tele…), volvemos a la cámara normal.
+      if (!estado.lenteId || (err && err.name === 'NotAllowedError')) throw err;
+      estado.lenteId = null;
+      estado.lente = '1';
+      stream = await abrirStream(null);
     }
 
     // Si mientras tanto se cambió de pantalla o de cámara, descartamos este stream.
@@ -593,6 +601,9 @@ async function iniciarCamara() {
       : (estado.modoCamara === 'user' || numCamaras < 2);
     el.visor.classList.toggle('espejo', estado.espejo);
     el.girar.classList.toggle('oculto', numCamaras < 2);
+
+    await prepararLentesYFlash(pista);
+    if (token !== estado.tokenCamara) return;
 
     estado.camaraLista = el.visor.videoWidth > 0;
     actualizarBotonDisparo();
@@ -693,6 +704,7 @@ function cerrarMenuFiltros() {
 function detenerCamara() {
   estado.tokenCamara++;
   estado.camaraLista = false;
+  el.luzPantalla.classList.remove('encendida');
   if (estado.stream) {
     estado.stream.getTracks().forEach((t) => t.stop());
     estado.stream = null;
@@ -703,7 +715,248 @@ function detenerCamara() {
 
 function girarCamara() {
   estado.modoCamara = estado.modoCamara === 'environment' ? 'user' : 'environment';
+  estado.lenteId = null;     // al volver a la trasera parte en 1×
+  estado.lente = '1';
   iniciarCamara();
+}
+
+/** Abre la cámara: un lente específico (deviceId) o la trasera/frontal por defecto. */
+async function abrirStream(deviceId) {
+  const base = deviceId
+    ? { deviceId: { exact: deviceId } }
+    : { facingMode: { ideal: estado.modoCamara } };
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: Object.assign({ width: { ideal: 1920 }, height: { ideal: 1440 } }, base),
+    });
+  } catch (err) {
+    // Algunas cámaras no aceptan la resolución pedida: probamos sin exigencias.
+    if (err && (err.name === 'OverconstrainedError' || err.name === 'ConstraintNotSatisfiedError')) {
+      return navigator.mediaDevices.getUserMedia({ audio: false, video: base });
+    }
+    throw err;
+  }
+}
+
+
+/* ============================== LENTES Y ZOOM ============================== */
+/*
+ * Lo que se puede usar depende del celular y del navegador:
+ *  - iPhone (Safari): el gran angular (0.5) y el tele aparecen como cámaras aparte, con nombre.
+ *  - Android (Chrome): la cámara principal suele permitir zoom (2×, 3×…). El 0.6 aparece solo
+ *    si el celular entrega el gran angular como otra cámara trasera.
+ * Mostramos únicamente las opciones que el celular de verdad ofrece.
+ */
+
+const ES_IOS = /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+async function prepararLentesYFlash(pista) {
+  const caps = (pista && pista.getCapabilities) ? safe(() => pista.getCapabilities(), {}) : {};
+  const ajustes = (pista && pista.getSettings) ? pista.getSettings() : {};
+
+  // Flash: linterna de la cámara (trasera) o pantalla blanca (selfie).
+  estado.torch = !!caps.torch;
+  pintarFlash();
+
+  if (!OFRECER_ZOOM || estado.modoCamara !== 'environment') { pintarLentes([]); return; }
+
+  // La cámara "normal" es la que abre por defecto (o la que ya conocíamos).
+  if (!estado.lenteId && ajustes.deviceId) {
+    estado.principalId = ajustes.deviceId;
+    estado.zoomCaps = (caps.zoom && caps.zoom.max > caps.zoom.min) ? { min: caps.zoom.min, max: caps.zoom.max } : null;
+  }
+
+  let ultraId = null;
+  let teleId = null;
+  try {
+    const camaras = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput' && d.label);
+    const traseras = camaras.filter((d) => /back|rear|trasera|posterior|environment/i.test(d.label) &&
+      !/dual|triple|doble/i.test(d.label));
+    const ultra = traseras.find((d) => /ultra/i.test(d.label));
+    const tele = traseras.find((d) => /tele/i.test(d.label));
+    if (ultra) ultraId = ultra.deviceId;
+    if (tele) teleId = tele.deviceId;
+    // Android ("camera2 0, facing back", "camera2 2, facing back"…): sin nombre que diga qué lente es.
+    // La cámara extra trasera que entregan los celulares (Samsung y otros) suele ser el gran angular.
+    if (!ultra && !tele && !ES_IOS) {
+      const extra = traseras
+        .filter((d) => d.deviceId !== estado.principalId && /camera2?\s*\d+/i.test(d.label))
+        .sort((a, b) => numeroCamara(a.label) - numeroCamara(b.label))[0];
+      if (extra && estado.principalId) ultraId = extra.deviceId;
+    }
+  } catch (e) { /* sin lista de cámaras: solo zoom */ }
+
+  const opciones = [];
+  const z = estado.zoomCaps;
+  const principal = estado.principalId;
+  if (ultraId && principal) {
+    opciones.push({ etiqueta: ES_IOS ? '0.5' : '0.6', deviceId: ultraId, zoom: null });
+  } else if (z && z.min < 0.95) {
+    opciones.push({ etiqueta: String(Math.round(z.min * 10) / 10), deviceId: principal, zoom: z.min });
+  }
+  opciones.push({ etiqueta: '1', deviceId: principal, zoom: z ? 1 : null });
+  if (z) {
+    if (z.max >= 2) opciones.push({ etiqueta: '2', deviceId: principal, zoom: 2 });
+    if (z.max >= 3) opciones.push({ etiqueta: '3', deviceId: principal, zoom: 3 });
+  }
+  if (teleId && principal && !(z && z.max >= 2)) {
+    opciones.push({ etiqueta: 'Tele', deviceId: teleId, zoom: null });
+  }
+  pintarLentes(opciones);
+
+  // Si estaba elegido 2× o 3× (y se reabrió la cámara), lo volvemos a aplicar.
+  const elegida = opcionesLente.find((o) => o.etiqueta === estado.lente);
+  if (elegida && elegida.zoom != null && elegida.zoom !== 1) await aplicarZoom(elegida.zoom);
+}
+
+function numeroCamara(label) {
+  const m = /(\d+)/.exec(label || '');
+  return m ? parseInt(m[1], 10) : 99;
+}
+
+let opcionesLente = [];
+
+function pintarLentes(opciones) {
+  opcionesLente = opciones;
+  el.lentes.innerHTML = '';
+  if (opciones.length < 2) { el.lentes.hidden = true; return; }
+  if (!opciones.some((o) => o.etiqueta === estado.lente)) estado.lente = '1';
+  opciones.forEach((o) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'lente';
+    b.setAttribute('role', 'radio');
+    const elegido = o.etiqueta === estado.lente;
+    b.setAttribute('aria-checked', String(elegido));
+    b.setAttribute('aria-label', o.etiqueta === 'Tele' ? 'Teleobjetivo' : `Zoom ${o.etiqueta}×`);
+    b.textContent = o.etiqueta === 'Tele' ? 'Tele' : (elegido ? `${o.etiqueta}×` : o.etiqueta);
+    b.addEventListener('click', () => elegirLente(o));
+    el.lentes.appendChild(b);
+  });
+  el.lentes.hidden = false;
+}
+
+async function elegirLente(o) {
+  if (!estado.camaraLista || estado.bloqueado) return;
+  cerrarMenuFiltros();
+  const actual = estado.lenteId || estado.principalId;
+  const mismoLente = !o.deviceId || o.deviceId === actual;
+  estado.lente = o.etiqueta;
+
+  if (mismoLente) {
+    if (o.zoom != null) await aplicarZoom(o.zoom);
+    pintarLentes(opcionesLente);
+    return;
+  }
+  // Cambiar de lente físico: hay que reabrir la cámara con ese lente (el zoom se aplica al abrir).
+  estado.lenteId = o.deviceId === estado.principalId ? null : o.deviceId;
+  pintarLentes(opcionesLente);
+  iniciarCamara();
+}
+
+async function aplicarZoom(z) {
+  const pista = estado.stream && estado.stream.getVideoTracks()[0];
+  if (!pista || !pista.applyConstraints) return false;
+  try {
+    await pista.applyConstraints({ advanced: [{ zoom: z }] });
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+
+/* ============================== FLASH ============================== */
+/*
+ * Cámara trasera: se prende la linterna un instante y se saca la foto con esa luz
+ * (en Chrome Android; en iPhone solo si Safari lo permite).
+ * Selfie: la pantalla se pone blanca un instante para iluminar la cara.
+ * "Auto": mide qué tan oscura está la imagen y decide.
+ */
+
+const TEXTO_FLASH = { auto: 'Auto', si: 'Sí', no: 'No' };
+
+function flashDisponible() {
+  return estado.modoCamara === 'user' || estado.torch;
+}
+
+function pintarFlash() {
+  if (!OFRECER_FLASH) { el.btnFlash.hidden = true; return; }
+  el.btnFlash.hidden = false;
+  const disponible = flashDisponible();
+  el.btnFlash.dataset.modo = disponible ? estado.flash : 'no';
+  el.btnFlash.classList.toggle('sin-flash', !disponible);
+  el.btnFlashTexto.textContent = disponible ? TEXTO_FLASH[estado.flash] : 'No';
+  el.btnFlash.setAttribute('aria-label', disponible
+    ? `Flash: ${estado.flash === 'auto' ? 'automático' : (estado.flash === 'si' ? 'encendido' : 'apagado')}`
+    : 'Flash no disponible en este celular');
+}
+
+function cambiarFlash() {
+  if (!flashDisponible()) {
+    toast(ES_IOS
+      ? 'Safari no deja usar el flash de la cámara trasera. Con la cámara frontal sí: la pantalla hace de flash.'
+      : 'Este celular no deja usar el flash desde la página. Con la cámara frontal sí: la pantalla hace de flash.', 4200);
+    return;
+  }
+  estado.flash = estado.flash === 'auto' ? 'si' : (estado.flash === 'si' ? 'no' : 'auto');
+  guardarLS('camara:flash', estado.flash);
+  pintarFlash();
+  toast(estado.flash === 'auto' ? '⚡ Flash automático (solo si está oscuro)'
+    : (estado.flash === 'si' ? '⚡ Flash encendido' : 'Flash apagado'), 1800);
+}
+
+/** ¿Usamos flash en esta foto? Devuelve 'linterna', 'pantalla' o null. */
+function flashParaEstaFoto() {
+  if (!OFRECER_FLASH || estado.flash === 'no' || !flashDisponible()) return null;
+  if (estado.flash === 'auto' && luzDeLaImagen() >= UMBRAL_FLASH_AUTO) return null;
+  return estado.modoCamara === 'user' ? 'pantalla' : 'linterna';
+}
+
+/** Luminancia promedio (0-255) de la imagen de la cámara, medida en chico. */
+let lienzoLuz = null;
+function luzDeLaImagen() {
+  try {
+    if (!lienzoLuz) { lienzoLuz = document.createElement('canvas'); lienzoLuz.width = 32; lienzoLuz.height = 24; }
+    const ctx = lienzoLuz.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(el.visor, 0, 0, 32, 24);
+    const d = ctx.getImageData(0, 0, 32, 24).data;
+    let suma = 0;
+    for (let i = 0; i < d.length; i += 4) suma += (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
+    return suma / (d.length / 4);
+  } catch (e) {
+    return 255; // si no se puede medir, no forzamos flash
+  }
+}
+
+async function encenderFlash(tipo) {
+  if (tipo === 'pantalla') {
+    el.luzPantalla.classList.add('encendida');
+    await esperar(320);               // que la cámara frontal ajuste la exposición con la luz
+    return;
+  }
+  const pista = estado.stream && estado.stream.getVideoTracks()[0];
+  if (!pista) return;
+  try {
+    await pista.applyConstraints({ advanced: [{ torch: true }] });
+    await esperar(450);               // la cámara tarda un poco en ajustarse a la luz
+  } catch (e) { /* si falla, la foto sale sin flash */ }
+}
+
+function apagarFlash(tipo) {
+  if (tipo === 'pantalla') {
+    el.luzPantalla.classList.remove('encendida');
+    return;
+  }
+  const pista = estado.stream && estado.stream.getVideoTracks()[0];
+  if (!pista || pista.readyState !== 'live') return;
+  pista.applyConstraints({ advanced: [{ torch: false }] }).catch(() => {});
+}
+
+function safe(fn, porDefecto) {
+  try { return fn(); } catch (e) { return porDefecto; }
 }
 
 function esperarVideoListo() {
@@ -789,18 +1042,37 @@ function alCambiarVisibilidad() {
 
 /* ============================== DISPARO ============================== */
 
-function disparar() {
+async function disparar() {
   if (estado.bloqueado || !estado.camaraLista || estado.restantes <= 0 || estado.pantalla !== 'camara') return;
   cerrarMenuFiltros();
 
-  // Capturamos el cuadro EXACTO del momento del toque, antes de cualquier otra cosa.
+  // Flash: se prende la luz, la cámara se ajusta un instante y recién ahí capturamos.
+  const flash = flashParaEstaFoto();
+  if (flash) {
+    estado.bloqueado = true;
+    actualizarBotonDisparo();
+    desbloquearAudio();
+    await encenderFlash(flash);
+    if (!estado.camaraLista || estado.pantalla !== 'camara') {
+      apagarFlash(flash);
+      estado.bloqueado = false;
+      actualizarBotonDisparo();
+      return;
+    }
+  }
+
+  // Capturamos el cuadro EXACTO del momento del toque (o del flash), antes de cualquier otra cosa.
   let lienzo;
   try {
     lienzo = capturarFrame();
   } catch (e) {
+    if (flash) apagarFlash(flash);
+    estado.bloqueado = false;
+    actualizarBotonDisparo();
     toast('No pudimos capturar la foto. Inténtalo de nuevo.');
     return;
   }
+  if (flash) apagarFlash(flash);
 
   estado.bloqueado = true;
   actualizarBotonDisparo();

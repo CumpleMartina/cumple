@@ -94,6 +94,10 @@
           <button id="btn-portada" class="chip chip-portada" type="button" aria-label="Volver a la portada (tu rollo queda guardado)">‹ Portada</button>
           <span id="chip-nombre" class="chip">—</span>
         </div>
+        <button id="btn-flash" class="chip chip-flash" type="button" hidden>
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M13.2 2 5 13.4h5.6L9.4 22l8.6-12.2h-5.7z"/></svg>
+          <span id="btn-flash-texto">Auto</span>
+        </button>
         <button id="estado-subida" class="chip estado-subida" type="button" hidden>
           <span class="punto" aria-hidden="true"></span><span id="estado-texto"></span>
         </button>
@@ -106,6 +110,9 @@
         <div class="contador-quedan">QUEDAN <b id="quedan">28</b></div>
       </div>
     </header>
+
+    <!-- Lentes / zoom (0.6 · 1 · 2 · 3): se arman según lo que permita cada celular -->
+    <div id="lentes" class="lentes" role="radiogroup" aria-label="Zoom" hidden></div>
 
     <!-- Selector de filtro (se arma desde FILTROS en app.js) -->
     <div id="menu-filtros" class="menu-filtros" role="menu" aria-label="Filtros" hidden>
@@ -130,6 +137,8 @@
     </footer>
 
     <div id="flash" class="flash" aria-hidden="true"></div>
+    <!-- Flash de pantalla para selfies: la pantalla se pone blanca para iluminar la cara -->
+    <div id="luz-pantalla" class="luz-pantalla" aria-hidden="true"></div>
 
     <div id="aviso-camara" class="aviso-camara" hidden>
       <div class="aviso-tarjeta" role="alert">
