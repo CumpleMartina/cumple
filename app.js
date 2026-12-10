@@ -109,7 +109,6 @@ const el = {
   lentes: $('lentes'),
   btnFlash: $('btn-flash'),
   btnFlashTexto: $('btn-flash-texto'),
-  luzPantalla: $('luz-pantalla'),
   btnFiltro: $('btn-filtro'),
   btnFiltroNombre: $('btn-filtro-nombre'),
   menuFiltros: $('menu-filtros'),
@@ -602,12 +601,13 @@ async function iniciarCamara() {
     el.visor.classList.toggle('espejo', estado.espejo);
     el.girar.classList.toggle('oculto', numCamaras < 2);
 
-    await prepararLentesYFlash(pista);
-    if (token !== estado.tokenCamara) return;
-
     estado.camaraLista = el.visor.videoWidth > 0;
     actualizarBotonDisparo();
     pedirWakeLock();
+
+    // Zoom y flash: Chrome entrega esas capacidades un poco después de abrir la cámara,
+    // así que se arman aparte, sin hacer esperar al obturador.
+    prepararLentesYFlash(pista, token).catch(() => {});
   } catch (err) {
     if (token !== estado.tokenCamara) return;
     mostrarAvisoCamara(mensajeErrorCamara(err));
@@ -704,7 +704,6 @@ function cerrarMenuFiltros() {
 function detenerCamara() {
   estado.tokenCamara++;
   estado.camaraLista = false;
-  el.luzPantalla.classList.remove('encendida');
   if (estado.stream) {
     estado.stream.getTracks().forEach((t) => t.stop());
     estado.stream = null;
@@ -744,20 +743,53 @@ async function abrirStream(deviceId) {
 /*
  * Lo que se puede usar depende del celular y del navegador:
  *  - iPhone (Safari): el gran angular (0.5) y el tele aparecen como cámaras aparte, con nombre.
- *  - Android (Chrome): la cámara principal suele permitir zoom (2×, 3×…). El 0.6 aparece solo
- *    si el celular entrega el gran angular como otra cámara trasera.
+ *  - Android (Chrome): la cámara principal permite zoom (2×, 3×…). El 0.6 aparece solo si
+ *    Chrome deja alejar el zoom bajo 1×. Las otras cámaras traseras de Android no dicen qué
+ *    lente son (pueden ser tele, macro o gran angular), así que no las ofrecemos.
  * Mostramos únicamente las opciones que el celular de verdad ofrece.
  */
 
 const ES_IOS = /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
   (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
-async function prepararLentesYFlash(pista) {
-  const caps = (pista && pista.getCapabilities) ? safe(() => pista.getCapabilities(), {}) : {};
-  const ajustes = (pista && pista.getSettings) ? pista.getSettings() : {};
+function leerCapacidades(pista) {
+  return (pista && pista.getCapabilities) ? safe(() => pista.getCapabilities() || {}, {}) : {};
+}
 
-  // Flash: linterna de la cámara (trasera) o pantalla blanca (selfie).
-  estado.torch = !!caps.torch;
+/**
+ * Chrome en Android entrega el zoom y la linterna (torch) unos instantes después de abrir
+ * la cámara: si se preguntan de inmediato, no aparecen. Pedir las capacidades de foto
+ * (ImageCapture) las "despierta", y además reintentamos unas veces.
+ */
+async function obtenerCapacidades(pista, token) {
+  let caps = leerCapacidades(pista);
+  if (caps.zoom || caps.torch) return caps;
+  if (typeof ImageCapture !== 'undefined') {
+    try {
+      await Promise.race([new ImageCapture(pista).getPhotoCapabilities(), esperar(2000)]);
+    } catch (e) { /* no todos los navegadores lo tienen */ }
+  }
+  for (const ms of [0, 300, 600, 1000]) {
+    if (ms) await esperar(ms);
+    if (token !== estado.tokenCamara) return caps;
+    caps = leerCapacidades(pista);
+    if (caps.zoom || caps.torch) break;
+  }
+  return caps;
+}
+
+async function prepararLentesYFlash(pista, token) {
+  const ajustes = (pista && pista.getSettings) ? pista.getSettings() : {};
+  // Mientras llegan las capacidades: botón de flash escondido y, en selfie, sin lentes.
+  estado.torch = false;
+  el.btnFlash.hidden = true;
+  if (estado.modoCamara !== 'environment') pintarLentes([]);
+
+  const caps = await obtenerCapacidades(pista, token);
+  if (token !== estado.tokenCamara) return;
+
+  // Flash: solo la linterna de la cámara trasera.
+  estado.torch = estado.modoCamara === 'environment' && !!caps.torch;
   pintarFlash();
 
   if (!OFRECER_ZOOM || estado.modoCamara !== 'environment') { pintarLentes([]); return; }
@@ -778,15 +810,8 @@ async function prepararLentesYFlash(pista) {
     const tele = traseras.find((d) => /tele/i.test(d.label));
     if (ultra) ultraId = ultra.deviceId;
     if (tele) teleId = tele.deviceId;
-    // Android ("camera2 0, facing back", "camera2 2, facing back"…): sin nombre que diga qué lente es.
-    // La cámara extra trasera que entregan los celulares (Samsung y otros) suele ser el gran angular.
-    if (!ultra && !tele && !ES_IOS) {
-      const extra = traseras
-        .filter((d) => d.deviceId !== estado.principalId && /camera2?\s*\d+/i.test(d.label))
-        .sort((a, b) => numeroCamara(a.label) - numeroCamara(b.label))[0];
-      if (extra && estado.principalId) ultraId = extra.deviceId;
-    }
   } catch (e) { /* sin lista de cámaras: solo zoom */ }
+  if (token !== estado.tokenCamara) return;
 
   const opciones = [];
   const z = estado.zoomCaps;
@@ -809,11 +834,6 @@ async function prepararLentesYFlash(pista) {
   // Si estaba elegido 2× o 3× (y se reabrió la cámara), lo volvemos a aplicar.
   const elegida = opcionesLente.find((o) => o.etiqueta === estado.lente);
   if (elegida && elegida.zoom != null && elegida.zoom !== 1) await aplicarZoom(elegida.zoom);
-}
-
-function numeroCamara(label) {
-  const m = /(\d+)/.exec(label || '');
-  return m ? parseInt(m[1], 10) : 99;
 }
 
 let opcionesLente = [];
@@ -870,20 +890,20 @@ async function aplicarZoom(z) {
 
 /* ============================== FLASH ============================== */
 /*
- * Cámara trasera: se prende la linterna un instante y se saca la foto con esa luz
- * (en Chrome Android; en iPhone solo si Safari lo permite).
- * Selfie: la pantalla se pone blanca un instante para iluminar la cara.
+ * Solo con la cámara trasera: se prende la linterna un instante y se saca la foto con esa
+ * luz (Chrome Android; en iPhone solo si Safari lo permite). Con la selfie no hay flash.
  * "Auto": mide qué tan oscura está la imagen y decide.
  */
 
 const TEXTO_FLASH = { auto: 'Auto', si: 'Sí', no: 'No' };
 
 function flashDisponible() {
-  return estado.modoCamara === 'user' || estado.torch;
+  return estado.modoCamara === 'environment' && estado.torch;
 }
 
 function pintarFlash() {
-  if (!OFRECER_FLASH) { el.btnFlash.hidden = true; return; }
+  // En la selfie el botón no aparece.
+  if (!OFRECER_FLASH || estado.modoCamara !== 'environment') { el.btnFlash.hidden = true; return; }
   el.btnFlash.hidden = false;
   const disponible = flashDisponible();
   el.btnFlash.dataset.modo = disponible ? estado.flash : 'no';
@@ -897,8 +917,8 @@ function pintarFlash() {
 function cambiarFlash() {
   if (!flashDisponible()) {
     toast(ES_IOS
-      ? 'Safari no deja usar el flash de la cámara trasera. Con la cámara frontal sí: la pantalla hace de flash.'
-      : 'Este celular no deja usar el flash desde la página. Con la cámara frontal sí: la pantalla hace de flash.', 4200);
+      ? 'Safari no deja usar el flash desde una página web en este iPhone.'
+      : 'Este celular no deja usar el flash desde la página (o con este lente).', 3800);
     return;
   }
   estado.flash = estado.flash === 'auto' ? 'si' : (estado.flash === 'si' ? 'no' : 'auto');
@@ -908,11 +928,11 @@ function cambiarFlash() {
     : (estado.flash === 'si' ? '⚡ Flash encendido' : 'Flash apagado'), 1800);
 }
 
-/** ¿Usamos flash en esta foto? Devuelve 'linterna', 'pantalla' o null. */
+/** ¿Usamos flash en esta foto? Devuelve 'linterna' o null. */
 function flashParaEstaFoto() {
   if (!OFRECER_FLASH || estado.flash === 'no' || !flashDisponible()) return null;
   if (estado.flash === 'auto' && luzDeLaImagen() >= UMBRAL_FLASH_AUTO) return null;
-  return estado.modoCamara === 'user' ? 'pantalla' : 'linterna';
+  return 'linterna';
 }
 
 /** Luminancia promedio (0-255) de la imagen de la cámara, medida en chico. */
@@ -931,25 +951,16 @@ function luzDeLaImagen() {
   }
 }
 
-async function encenderFlash(tipo) {
-  if (tipo === 'pantalla') {
-    el.luzPantalla.classList.add('encendida');
-    await esperar(320);               // que la cámara frontal ajuste la exposición con la luz
-    return;
-  }
+async function encenderFlash() {
   const pista = estado.stream && estado.stream.getVideoTracks()[0];
   if (!pista) return;
   try {
     await pista.applyConstraints({ advanced: [{ torch: true }] });
-    await esperar(450);               // la cámara tarda un poco en ajustarse a la luz
+    await esperar(600);               // la cámara tarda un poco en ajustar la exposición a la luz
   } catch (e) { /* si falla, la foto sale sin flash */ }
 }
 
-function apagarFlash(tipo) {
-  if (tipo === 'pantalla') {
-    el.luzPantalla.classList.remove('encendida');
-    return;
-  }
+function apagarFlash() {
   const pista = estado.stream && estado.stream.getVideoTracks()[0];
   if (!pista || pista.readyState !== 'live') return;
   pista.applyConstraints({ advanced: [{ torch: false }] }).catch(() => {});
@@ -1052,9 +1063,9 @@ async function disparar() {
     estado.bloqueado = true;
     actualizarBotonDisparo();
     desbloquearAudio();
-    await encenderFlash(flash);
+    await encenderFlash();
     if (!estado.camaraLista || estado.pantalla !== 'camara') {
-      apagarFlash(flash);
+      apagarFlash();
       estado.bloqueado = false;
       actualizarBotonDisparo();
       return;
@@ -1066,13 +1077,13 @@ async function disparar() {
   try {
     lienzo = capturarFrame();
   } catch (e) {
-    if (flash) apagarFlash(flash);
+    if (flash) apagarFlash();
     estado.bloqueado = false;
     actualizarBotonDisparo();
     toast('No pudimos capturar la foto. Inténtalo de nuevo.');
     return;
   }
-  if (flash) apagarFlash(flash);
+  if (flash) apagarFlash();
 
   estado.bloqueado = true;
   actualizarBotonDisparo();
