@@ -359,10 +359,27 @@ body[data-filtro="normal"] #visor,
 .opcion-muestra[data-filtro="desechable"] {
   filter: sepia(.2) saturate(.85) contrast(1.05) brightness(1.03);
 }
+body[data-filtro="dorado"] #visor,
+.opcion-muestra[data-filtro="dorado"] {
+  filter: sepia(.42) saturate(1.12) hue-rotate(-6deg) contrast(.97) brightness(1.05);
+}
+body[data-filtro="instantanea"] #visor,
+.opcion-muestra[data-filtro="instantanea"] {
+  filter: contrast(.74) brightness(1.1) saturate(.78) sepia(.16) hue-rotate(10deg);
+}
+body[data-filtro="byn"] #visor,
+.opcion-muestra[data-filtro="byn"] {
+  filter: grayscale(1) contrast(1.2) brightness(1.04);
+}
 body[data-filtro="a6"] .vineta,
 body[data-filtro="a6"] .grano-marco,
+body[data-filtro="dorado"] .grano-marco,
+body[data-filtro="instantanea"] .grano-marco,
 body[data-filtro="normal"] .vineta,
 body[data-filtro="normal"] .grano-marco { display: none; }
+/* Dorado e Instantánea llevan una viñeta suave; B/N, viñeta y grano como el Desechable */
+body[data-filtro="dorado"] .vineta,
+body[data-filtro="instantanea"] .vineta { opacity: .45; }
 
 .vineta {
   position: absolute;
@@ -719,6 +736,10 @@ body[data-filtro="normal"] .grano-marco { display: none; }
   box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
   -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
+  /* con muchos filtros, que no tape la barra de arriba: se desliza si no cabe */
+  max-height: calc(100% - var(--s-arriba) - var(--s-abajo) - 210px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .menu-filtros-titulo {
   margin: 2px 4px 10px;
@@ -730,14 +751,14 @@ body[data-filtro="normal"] .grano-marco { display: none; }
 .opciones-filtro {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 .opcion-filtro {
   display: flex;
   align-items: center;
   gap: 12px;
   width: 100%;
-  padding: 8px;
+  padding: 6px 8px;
   text-align: left;
   color: var(--crema);
   background: transparent;
@@ -751,8 +772,8 @@ body[data-filtro="normal"] .grano-marco { display: none; }
 .opcion-filtro:active { background: rgba(243, 234, 215, .1); }
 .opcion-muestra {
   flex: none;
-  width: 52px;
-  height: 52px;
+  width: 46px;
+  height: 46px;
   border-radius: 8px;
   background: #3a332c center / cover no-repeat;
   border: 2px solid var(--crema);

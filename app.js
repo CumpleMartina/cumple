@@ -46,6 +46,9 @@ const ESPEJAR_SELFIES = true;      // true = la selfie se guarda igual a como se
 const FILTROS = {
   desechable: { nombre: 'Desechable',  corto: 'Desechable', detalle: 'Grano, viñeta, fecha naranja y luz de rollo' },
   a6:         { nombre: 'A6 · Analog', corto: 'A6',         detalle: 'Cálido y suave, negros lavados, sin grano' },
+  dorado:     { nombre: 'Dorado',      corto: 'Dorado',     detalle: 'Cálido de atardecer: piel luminosa y tonos miel' },
+  instantanea:{ nombre: 'Instantánea', corto: 'Instantánea', detalle: 'Colores lavados, luces crema y sombras verdosas' },
+  byn:        { nombre: 'Blanco y negro', corto: 'B/N',     detalle: 'Contraste y grano fino, de película clásica' },
   normal:     { nombre: 'Sin filtro',  corto: 'Sin filtro', detalle: 'La foto tal cual, como la cámara del celular' },
 };
 const FILTRO_INICIAL = 'desechable'; // con el que parte cada invitado
@@ -1688,6 +1691,8 @@ async function procesarFoto(lienzo, item) {
     if (ESTILO_FECHA) estamparFecha(ctx, W, H, new Date());
   } else if (filtro === 'a6') {
     aplicarFiltroA6(ctx, W, H);
+  } else if (RECETAS[filtro]) {
+    aplicarReceta(ctx, W, H, filtro);
   }
   // 'normal': la foto queda tal cual (solo recortada a la proporción y achicada).
 
@@ -1883,10 +1888,135 @@ function aplicarFiltroA6(ctx, W, H) {
   ctx.putImageData(img, 0, 0);
 }
 
+/* ---- Dorado, Instantánea y Blanco y negro ----
+   Mismo método que A6, descrito como "receta": curva de tono (negro, blanco, gamma, contraste),
+   saturación (los tonos cálidos y fríos por separado), tono de color por luces/medios/sombras
+   ([rojo, verde, azul] que se suma) y, si se quiere, viñeta y grano. Todo en un solo recorrido. */
+
+const RECETAS = {
+  // Cálido de atardecer: todo tira a miel/dorado, la piel se ve luminosa, los azules se apagan.
+  dorado: {
+    negro: 12, blanco: 250, gamma: 0.93, contraste: 0.18,
+    sat: 1.14, satFrias: 0.78,
+    luces: [20, 9, -24], medios: [14, 4, -18], sombras: [9, 1, -8],
+    vineta: 0.2,
+  },
+  // Foto instantánea de los 70: contraste bajo, negros lavados verdosos y luces color crema.
+  instantanea: {
+    negro: 40, blanco: 236, gamma: 0.9, contraste: 0.06,
+    sat: 0.8, satFrias: 0.74,
+    luces: [11, 8, -14], medios: [3, 3, -3], sombras: [-7, 6, 9],
+    vineta: 0.16,
+  },
+  // Blanco y negro de película: más peso al rojo (favorece la piel), contraste y grano fino.
+  byn: {
+    byn: true,
+    negro: 10, blanco: 250, gamma: 1.0, contraste: 0.38,
+    luces: [3, 2, 0], medios: [2, 1, -1], sombras: [0, 0, 1],   // apenas tibio, como papel fotográfico
+    grano: 0.65, vineta: 0.26,
+  },
+};
+
+const tablasRecetas = {};
+
+function prepararReceta(clave) {
+  if (tablasRecetas[clave]) return tablasRecetas[clave];
+  const rc = RECETAS[clave];
+  const curva = new Uint8Array(256);
+  const tonoR = new Int8Array(256);
+  const tonoG = new Int8Array(256);
+  const tonoB = new Int8Array(256);
+  const negro = rc.negro / 255;
+  const blanco = rc.blanco / 255;
+  for (let v = 0; v < 256; v++) {
+    const t = v / 255;
+    let x = Math.pow(t, rc.gamma);
+    x = x + (x * x * (3 - 2 * x) - x) * rc.contraste;           // curva en S (contraste en medios)
+    curva[v] = Math.round(255 * (negro + (blanco - negro) * x));
+
+    const luces = suave(0.55, 1, t);
+    const sombras = 1 - suave(0, 0.42, t);
+    const medios = 1 - Math.abs(2 * t - 1);
+    tonoR[v] = Math.round(rc.luces[0] * luces + rc.medios[0] * medios + rc.sombras[0] * sombras);
+    tonoG[v] = Math.round(rc.luces[1] * luces + rc.medios[1] * medios + rc.sombras[1] * sombras);
+    tonoB[v] = Math.round(rc.luces[2] * luces + rc.medios[2] * medios + rc.sombras[2] * sombras);
+  }
+  let vineta = null;
+  if (rc.vineta) {
+    vineta = new Uint16Array(1024);                              // 0 = centro, 1023 = esquina
+    for (let i = 0; i < 1024; i++) {
+      const k = Math.pow(suave(0.2, 1, i / 1023), 1.3);
+      vineta[i] = Math.round(256 * (1 - rc.vineta * k));
+    }
+  }
+  let grano = null;
+  let ampGrano = null;
+  if (rc.grano) {
+    const base = prepararFiltro();                               // mismo grano "de película" del Desechable
+    grano = base.grano;
+    ampGrano = new Uint8Array(256);
+    for (let v = 0; v < 256; v++) ampGrano[v] = Math.round(base.ampGrano[v] * rc.grano);
+  }
+  tablasRecetas[clave] = {
+    curva, tonoR, tonoG, tonoB, vineta, grano, ampGrano, byn: !!rc.byn,
+    sat: Math.round(256 * (rc.sat || 1)), satFrias: Math.round(256 * (rc.satFrias || rc.sat || 1)),
+  };
+  return tablasRecetas[clave];
+}
+
+function aplicarReceta(ctx, W, H, clave) {
+  const { curva, tonoR, tonoG, tonoB, vineta, grano, ampGrano, byn, sat, satFrias } = prepararReceta(clave);
+  const img = ctx.getImageData(0, 0, W, H);
+  const d = img.data;
+
+  const cx = (W - 1) / 2 || 1;
+  const cy = (H - 1) / 2 || 1;
+  const colV = new Float32Array(W);
+  for (let x = 0; x < W; x++) { const nx = (x - cx) / cx; colV[x] = nx * nx * 511.5; }
+  const ox = (Math.random() * 512) | 0;
+  const oy = (Math.random() * 512) | 0;
+
+  let i = 0;
+  for (let y = 0; y < H; y++) {
+    const ny = (y - cy) / cy;
+    const filaV = ny * ny * 511.5;
+    const filaG = ((y + oy) & 511) << 9;
+    for (let x = 0; x < W; x++, i += 4) {
+      const r0 = d[i], g0 = d[i + 1], b0 = d[i + 2];
+      const vf = vineta ? vineta[(colV[x] + filaV) | 0] : 256;
+      const n = grano ? (grano[filaG | ((x + ox) & 511)] * ampGrano[(r0 * 77 + g0 * 150 + b0 * 29) >> 8]) >> 7 : 0;
+
+      if (byn) {
+        const lb = (((r0 * 102 + g0 * 115 + b0 * 39) >> 8) * vf) >> 8;   // 40 % rojo · 45 % verde · 15 % azul
+        const v = curva[lb];
+        d[i] = v + tonoR[v] + n;
+        d[i + 1] = v + tonoG[v] + n;
+        d[i + 2] = v + tonoB[v] + n;
+        continue;
+      }
+
+      const l = (r0 * 77 + g0 * 150 + b0 * 29) >> 8;
+      const s = (b0 > r0 || (g0 > r0 && g0 > b0)) ? satFrias : sat;    // azules y verdes = fríos
+      let r1 = l + (((r0 - l) * s) >> 8);
+      let g1 = l + (((g0 - l) * s) >> 8);
+      let b1 = l + (((b0 - l) * s) >> 8);
+      r1 = r1 < 0 ? 0 : (r1 > 255 ? 255 : r1);
+      g1 = g1 < 0 ? 0 : (g1 > 255 ? 255 : g1);
+      b1 = b1 < 0 ? 0 : (b1 > 255 ? 255 : b1);
+      const lc = curva[(l * vf) >> 8];
+      d[i]     = curva[(r1 * vf) >> 8] + tonoR[lc] + n;
+      d[i + 1] = curva[(g1 * vf) >> 8] + tonoG[lc] + n;
+      d[i + 2] = curva[(b1 * vf) >> 8] + tonoB[lc] + n;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
 /** Deja listas las tablas del filtro elegido (para que la primera foto no se demore). */
 function prepararTablasDe(filtro) {
   if (filtro === 'desechable') prepararFiltro();
   else if (filtro === 'a6') prepararA6();
+  else if (RECETAS[filtro]) prepararReceta(filtro);
 }
 
 /** Mancha de luz rojiza/naranja en un borde al azar (blend "screen"). */
