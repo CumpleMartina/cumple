@@ -9,7 +9,7 @@
 // URL de tu app web de Apps Script (la que termina en /exec).
 // Si la dejas vacía, la app funciona en MODO DEMO: todo anda, pero las fotos
 // no se suben a ningún lado (el contador se guarda solo en este navegador).
-const URL_SCRIPT = '';
+const URL_SCRIPT = 'https://script.google.com/macros/s/AKfycbx1QngByeJYpY_9a948yMgwxzvOK4mXUq1VkH1GMlyw0JCwYZWDjoEa7qPK8KziNPh6GA/exec';
 
 const MAX_FOTOS = 28;              // Fotos por persona. Debe coincidir con MAX_FOTOS de Code.gs
 const MOSTRAR_FOTOS = false;       // false = experiencia desechable: no se ven las fotos
